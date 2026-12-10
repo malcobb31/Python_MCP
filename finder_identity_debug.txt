@@ -1,0 +1,67 @@
+{"ts": "2026-12-10T16:14:27.416+05:30", "t": 0.078, "run": "a6608eeb", "level": "ERROR", "event": "window_fallback", "description": "AXWindows unavailable/empty; using AXMainWindow instead", "pid": 570}
+{"ts": "2026-12-10T16:14:27.517+05:30", "t": 0.179, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXValue", "attr": "AXValue"}
+{"ts": "2026-12-10T16:14:27.519+05:30", "t": 0.181, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXValue", "attr": "AXValue"}
+{"ts": "2026-12-10T16:14:28.062+05:30", "t": 0.724, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.069+05:30", "t": 0.731, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.076+05:30", "t": 0.737, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.082+05:30", "t": 0.744, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.088+05:30", "t": 0.749, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.094+05:30", "t": 0.756, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.100+05:30", "t": 0.761, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.105+05:30", "t": 0.767, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.111+05:30", "t": 0.772, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.117+05:30", "t": 0.779, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.122+05:30", "t": 0.784, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.128+05:30", "t": 0.79, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.133+05:30", "t": 0.795, "run": "a6608eeb", "level": "DEBUG", "event": "attr_unreadable", "description": "AX failure (-25200) while reading AXDescription", "attr": "AXDescription"}
+{"ts": "2026-12-10T16:14:28.181+05:30", "t": 0.843, "run": "a6608eeb", "level": "ERROR", "event": "snapshot_partial", "description": "15 attribute read(s) failed", "version": 1, "read_errors": 15}
+{"ts": "2026-12-10T16:14:28.181+05:30", "t": 0.843, "run": "a6608eeb", "level": "DEBUG", "event": "snapshot", "description": "snapshot 1 built", "nodes": 271, "source": "main"}
+Finder window='rename-folder', pid=570, snapshot=s1, nodes=271
+
+NODES EXPOSING 'draft-to-rename.txt':
+
+Matching node:
+  s1:230   AXTextField        title=None desc=None value='draft-to-rename.txt' axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text'), ('AXCell', None), ('AXTextField', None)]
+  Ancestors (leaf to window):
+  s1:230   AXTextField        title=None desc=None value='draft-to-rename.txt' axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text'), ('AXCell', None), ('AXTextField', None)]
+  s1:228   AXCell             title=None desc=None value=None axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text'), ('AXCell', None)]
+  s1:227   AXRow              title=None desc=None value=None axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text')]
+  s1:99    AXOutline          title=None desc='list view' value=None axid='ListView' strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView')]
+  s1:98    AXScrollArea       title=None desc=None value=None axid='_NS:188' strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188')]
+  s1:97    AXSplitGroup       title=None desc=None value=None axid=None strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None)]
+  s1:1     AXSplitGroup       title=None desc=None value=None axid=None strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None)]
+  s1:0     AXWindow           title='rename-folder' desc=None value=None axid='FinderWindow' strength=strong
+      fingerprint: [('AXWindow', None)]
+
+Current equivalent of prior target index 230 (s1:230):
+  s1:230   AXTextField        title=None desc=None value='draft-to-rename.txt' axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text'), ('AXCell', None), ('AXTextField', None)]
+  parent:
+  s1:228   AXCell             title=None desc=None value=None axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text'), ('AXCell', None)]
+  parent:
+  s1:227   AXRow              title=None desc=None value=None axid=None strength=weak
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView'), ('AXRow', 'Today at 16:09 | 47 bytes | Plain Text')]
+  parent:
+  s1:99    AXOutline          title=None desc='list view' value=None axid='ListView' strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188'), ('AXOutline', 'ListView')]
+  parent:
+  s1:98    AXScrollArea       title=None desc=None value=None axid='_NS:188' strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None), ('AXScrollArea', '_NS:188')]
+  parent:
+  s1:97    AXSplitGroup       title=None desc=None value=None axid=None strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None), ('AXSplitGroup', None)]
+  parent:
+  s1:1     AXSplitGroup       title=None desc=None value=None axid=None strength=strong
+      fingerprint: [('AXWindow', None), ('AXSplitGroup', None)]
+  parent:
+  s1:0     AXWindow           title='rename-folder' desc=None value=None axid='FinderWindow' strength=strong
+      fingerprint: [('AXWindow', None)]

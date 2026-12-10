@@ -1,0 +1,2 @@
+# OpenRouter-compatible async OpenAI client
+openai>=1.68.0

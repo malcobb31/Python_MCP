@@ -1,0 +1,6 @@
+mcp==1.30.0
+google-genai==3.8.0
+pyobjc-core==13.1
+pyobjc-framework-ApplicationServices==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
