@@ -110,15 +110,18 @@ def _try_read_attr(element, name):
         return None
 
 
-def read_soft(element, name, snap):
+def read_soft(element, name, snap, node_id=None):
     """Like read_attr, but a generic per-attribute failure becomes UNREADABLE
     (and is counted) instead of aborting the whole snapshot.
+
+    node_id is diagnostic context only; it never affects element identity or action
+    authorization.
     """
     try:
         return read_attr(element, name)
     except AXFailure as exc:
         snap.read_errors += 1
-        debug("attr_unreadable", str(exc), attr=name)
+        debug("attr_unreadable", str(exc), attr=name, node_id=node_id)
         return UNREADABLE
 
 
@@ -238,22 +241,22 @@ def _walk(element, depth, snap, counter, parent_id=None):
     node = Node(
         id=node_id,
         depth=depth,
-        role=str(read_soft(element, kAXRoleAttribute, snap) or "?"),
-        title=_short(read_soft(element, kAXTitleAttribute, snap)),
-        desc=_short(read_soft(element, kAXDescriptionAttribute, snap)),
-        value=_short(read_soft(element, kAXValueAttribute, snap)),
-        enabled=_as_bool(read_soft(element, kAXEnabledAttribute, snap)),
-        focused=_as_bool(read_soft(element, kAXFocusedAttribute, snap)),
+        role=str(read_soft(element, kAXRoleAttribute, snap, node_id) or "?"),
+        title=_short(read_soft(element, kAXTitleAttribute, snap, node_id)),
+        desc=_short(read_soft(element, kAXDescriptionAttribute, snap, node_id)),
+        value=_short(read_soft(element, kAXValueAttribute, snap, node_id)),
+        enabled=_as_bool(read_soft(element, kAXEnabledAttribute, snap, node_id)),
+        focused=_as_bool(read_soft(element, kAXFocusedAttribute, snap, node_id)),
         parent=parent_id,
         # AXIdentifier is optional metadata: failures here must not make an otherwise
         # readable snapshot partial or prevent observation of this element.
         identifier=_short(_try_read_attr(element, kAXIdentifierAttribute)),
-        selected=_as_bool(read_soft(element, kAXSelectedAttribute, snap)),
+        selected=_as_bool(read_soft(element, kAXSelectedAttribute, snap, node_id)),
     )
     snap.nodes.append(node)
     snap.handles[node_id] = element
 
-    children = read_soft(element, kAXChildrenAttribute, snap)
+    children = read_soft(element, kAXChildrenAttribute, snap, node_id)
     if children is UNREADABLE or not children:
         return
     for child in children:
