@@ -20,7 +20,6 @@ from AppKit import NSWorkspace
 
 from agent.diff import diff_changes, diff_nodes
 from agent.observe import fingerprint, observe_window
-from agent.pipeline import _tree_signature
 
 
 def _parent_index(node):
@@ -43,14 +42,46 @@ def _node_fields(node):
         "depth": node.depth,
         "role": node.role,
         "parent_index": _parent_index(node),
-        "title": _normalise(node.title),
-        "desc": _normalise(node.desc),
-        "value": _normalise(node.value),
-        "enabled": node.enabled,
-        "focused": node.focused,
-        "selected": node.selected,
-        "identifier": _normalise(node.identifier),
+        "title": _normalise(getattr(node, "title", None)),
+        "desc": _normalise(getattr(node, "desc", None)),
+        "value": _normalise(getattr(node, "value", None)),
+        "enabled": getattr(node, "enabled", None),
+        "focused": getattr(node, "focused", None),
+        "selected": getattr(node, "selected", None),
+        "identifier": _normalise(getattr(node, "identifier", None)),
     }
+
+
+def _diagnostic_tree_signature(snap):
+    """Build a diagnostic strict signature without importing pipeline internals.
+
+    This is intentionally independent of the local pipeline's private helpers.
+    It matches the fields used by the repository version of _tree_signature while
+    tolerating optional Node/Snapshot fields in locally modified implementations.
+    """
+    nodes = tuple(
+        (
+            node.depth,
+            node.role,
+            getattr(node, "title", None),
+            getattr(node, "desc", None),
+            _normalise(getattr(node, "value", None)),
+            getattr(node, "enabled", None),
+            getattr(node, "focused", None),
+            getattr(node, "selected", None),
+            getattr(node, "identifier", None),
+            _parent_index(node),
+        )
+        for node in snap.nodes
+    )
+    return (
+        getattr(snap, "pid", None),
+        getattr(snap, "process_token", None),
+        getattr(snap, "window_identity", None),
+        getattr(snap, "window_title", None),
+        getattr(snap, "truncated", None),
+        nodes,
+    )
 
 
 def _short(value, limit=140):
@@ -123,7 +154,7 @@ def _diff_summary(before, after):
 
     shape_equal = shape_before == shape_after
     fingerprints_equal = fingerprints_before == fingerprints_after
-    strict_equal = _tree_signature(before) == _tree_signature(after)
+    strict_equal = _diagnostic_tree_signature(before) == _diagnostic_tree_signature(after)
 
     return {
         "from_version": before.version,
