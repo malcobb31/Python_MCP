@@ -57,16 +57,28 @@ def _tree_signature(snap):
 
 
 def settle(pid, first, tries=5, pause=0.15, window_title=None):
-    """Re-observe until two consecutive snapshots show no change (or give up)."""
+    """Re-observe until two consecutive full tree signatures match (or give up).
+
+    Use the same complete snapshot identity used by run_action(). Semantic diffs
+    intentionally omit ambiguous duplicate fingerprints, so they are not strong
+    enough to prove that walk order, parentage, or the full accessibility tree
+    stayed unchanged. _tree_signature() also canonicalizes Finder's transient
+    AXUIElement pointer values.
+    """
     prev = first
+    prev_signature = _tree_signature(prev)
+
     for _ in range(tries):
         time.sleep(pause)
         cur = observe_window(pid, title=window_title)
-        added, removed = diff_nodes(prev, cur)
-        changes, title_change = diff_changes(prev, cur)
-        prev = cur
-        if not (added or removed or changes or title_change):
+        cur_signature = _tree_signature(cur)
+
+        if cur_signature == prev_signature:
             return cur, True
+
+        prev = cur
+        prev_signature = cur_signature
+
     return prev, False
 
 
