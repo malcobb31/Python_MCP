@@ -10,8 +10,9 @@ from agent.observe import (
     fingerprint,
     observe_window,
     render,
+    same_ax_element,
 )
-from agent.precheck import precheck, Rejected
+from agent.precheck import precheck, Rejected, row_identity
 from agent.diff import diff_nodes, diff_changes, has_weak_pairs
 from agent.verdict import verdict, verdict_title
 from agent.windows import window_state
@@ -38,30 +39,13 @@ def _signature_value(node):
 
     # Finder can return an AXUIElement reference instead of a
     # meaningful value. Its memory address changes between snapshots.
-    if isinstance(value, str) and value.startswith("<AXUIElement "):
+    if node.value_element is not None and isinstance(value, str) and value.startswith("<AXUIElement"):
         return "<AXUIElement>"
 
     if node.identifier == "statusBarText" and isinstance(value, str):
         return _FREE_SPACE.sub("<free space> available", value)
 
     return value
-
-
-def _signature_differences(before, live, limit=6):
-    """First differing header fields / node tuples between two snapshots. For logs only."""
-    sig_before, sig_live = _tree_signature(before), _tree_signature(live)
-    out = []
-    names = ("pid", "process_token", "window_identity", "window_title", "truncated")
-    for name, a, b in zip(names, sig_before[:5], sig_live[:5]):
-        if a != b:
-            out.append({"field": name, "before": a, "live": b})
-    nodes_before, nodes_live = sig_before[5], sig_live[5]
-    if len(nodes_before) != len(nodes_live):
-        out.append({"field": "node_count", "before": len(nodes_before), "live": len(nodes_live)})
-    for index, (a, b) in enumerate(zip(nodes_before, nodes_live)):
-        if a != b and len(out) < limit:
-            out.append({"node_index": index, "before": a, "live": b})
-    return out[:limit]
 
 
 def _tree_signature(snap):
@@ -82,6 +66,8 @@ def _tree_signature(snap):
                 _signature_value(n),
                 n.enabled,
                 n.focused,
+                n.selected,
+                n.identifier,
                 _parent_index(n),
             )
             for n in snap.nodes
@@ -89,17 +75,69 @@ def _tree_signature(snap):
     )
 
 
+_NODE_FIELDS = ("depth", "role", "title", "desc", "enabled", "focused", "selected", "identifier")
+
+
+def _node_brief(node):
+    return {"id": node.id, "role": node.role, "title": node.title, "desc": node.desc,
+            "value": node.value, "selected": node.selected, "focused": node.focused}
+
+
+def first_mismatch(before, after):
+    """None when the two snapshots show the same, completely read window; else a log-ready dict.
+
+    Duplicate rows are NOT paired here: the full ordered tree must be equal, native AX element
+    identity (CFEqual) must be equal, and soft read failures must repeat identically. A children
+    read that failed means part of the tree was never seen, so completeness is not proven.
+    """
+    for name in ("pid", "process_token", "window_identity", "window_title", "truncated"):
+        a, b = getattr(before, name), getattr(after, name)
+        if a != b:
+            return {"field": name, "before": a, "after": b}
+    for side, snap in (("before", before), ("after", after)):
+        if snap.process_token is None or not (snap.window_identity or "").startswith(_ID_PREFIXES):
+            return {"field": "identity_missing", "side": side,
+                    "process_token": snap.process_token, "window_identity": snap.window_identity}
+    if len(before.nodes) != len(after.nodes):
+        return {"field": "node_count", "before": len(before.nodes), "after": len(after.nodes)}
+    for old, new in zip(before.nodes, after.nodes):
+        for name in _NODE_FIELDS:
+            if getattr(old, name) != getattr(new, name):
+                return {"field": name, "before": getattr(old, name), "after": getattr(new, name),
+                        "before_node": _node_brief(old), "after_node": _node_brief(new)}
+        if _parent_index(old) != _parent_index(new):
+            return {"field": "parent", "before_node": _node_brief(old), "after_node": _node_brief(new)}
+        if old.value_element is not None or new.value_element is not None:
+            if not same_ax_element(old.value_element, new.value_element):
+                return {"field": "value_element", "before_node": _node_brief(old),
+                        "after_node": _node_brief(new)}
+        elif _signature_value(old) != _signature_value(new):
+            return {"field": "value", "before": old.value, "after": new.value,
+                    "before_node": _node_brief(old), "after_node": _node_brief(new)}
+        if not same_ax_element(before.handles.get(old.id), after.handles.get(new.id)):
+            return {"field": "handle", "before_node": _node_brief(old), "after_node": _node_brief(new)}
+    if before.text_digests != after.text_digests:
+        return {"field": "text_digest"}
+    if before.unreadable_fields != after.unreadable_fields:
+        return {"field": "unreadable_fields", "before": {k: sorted(v) for k, v in before.unreadable_fields.items()},
+                "after": {k: sorted(v) for k, v in after.unreadable_fields.items()}}
+    for index, names in after.unreadable_fields.items():
+        if any(str(n).endswith("Children") for n in names):
+            return {"field": "children_unreadable", "node_index": index}
+    return None
+
+
 def settle(pid, first, tries=5, pause=0.15, window_title=None):
-    """Re-observe until two consecutive snapshots show no change (or give up)."""
+    """Re-observe until two consecutive snapshots are identical and completely read (or give up)."""
     prev = first
     for _ in range(tries):
         time.sleep(pause)
         cur = observe_window(pid, title=window_title)
-        added, removed = diff_nodes(prev, cur)
-        changes, title_change = diff_changes(prev, cur)
-        prev = cur
-        if not (added or removed or changes or title_change):
+        mismatch = first_mismatch(prev, cur)
+        if mismatch is None:
             return cur, True
+        debug("settle_mismatch", "consecutive snapshots differ", **mismatch)
+        prev = cur
     return prev, False
 
 
@@ -195,9 +233,9 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
             f"Live window={live.window_identity!r}"
         )
 
-    if _tree_signature(before) != _tree_signature(live):
-        debug("signature_mismatch", "tree signature differs between observe and act",
-              differences=_signature_differences(before, live))
+    mismatch = first_mismatch(before, live)
+    if mismatch is not None:
+        debug("signature_mismatch", "tree differs between observe and act", **mismatch)
         return _rejected(
             "REJECTED: the window or its accessibility state changed since the last observation. "
             "Nothing was done. The current tree follows; choose a current id after checking it.\n\n"
@@ -313,9 +351,19 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
     elif expected_field is None:
         # Something changed, but nothing ties it to the intended effect (a toolbar button swapping is
         # not proof that rename mode started). Say so instead of claiming "verified".
-        action_verdict = "changed-unverified" if (added or removed or changes or title) else "delivered-unverified"
+        action_verdict = "delivered-unverified"
     else:
         action_verdict = verdict(changes, fp, expected_field, expected_new)
+        if action_verdict == "verified" and expected_field == "selected":
+            # The shared fingerprint only says "some identical-looking row changed". Require the very
+            # same native element, with the same path and descendant text, to be the one that changed.
+            wanted = row_identity(live, node)
+            owners = [n for n in after.nodes
+                      if getattr(n, expected_field) == expected_new and n.role == node.role
+                      and row_identity(after, n) == wanted
+                      and same_ax_element(live.handles.get(live_id), after.handles.get(n.id))]
+            if len(owners) != 1:
+                action_verdict = "delivered-unverified"
 
     result = {
         "verdict": action_verdict,

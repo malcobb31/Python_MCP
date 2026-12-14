@@ -238,7 +238,7 @@ def type_text(element_id: str, text: str) -> str:
 
 @mcp.tool()
 def press_key(element_id: str, key: str, modifiers: str = "") -> str:
-    """Press a key with optional modifiers, e.g. key='s', modifiers='cmd'.
+    """Press a key with optional modifiers, e.g. key='s', modifiers='cmd+shift'.
     Keys: letters a,s,c,v,n,w,z,x, return, tab, space, delete, escape, arrows."""
     snap, err = _need_snap()
     if err:

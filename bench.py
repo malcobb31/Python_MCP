@@ -1,16 +1,20 @@
 import argparse
 import asyncio
+import getpass
 import html
 import json
 import math
 import os
 import re
+import shlex
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import traceback
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSWorkspace
@@ -31,6 +35,7 @@ from harness import run
 
 MODEL_DEFAULT = "openrouter/free"
 TIMEOUT_DEFAULT = 120
+READ_ONLY_TOOLS = {"windows", "observe"}
 EXPECTED1 = "43827"
 EXPECTED3 = "The requested document contents."
 TASK1 = (
@@ -157,33 +162,67 @@ def open_textedit_file(path):
     time.sleep(1.5)
 
 
+class FinderBusy(RuntimeError):
+    """Finder cannot be returned to a clean state, so no later Finder run is comparable."""
+
+
+def close_bench_finder_windows(tries=4, pause=1.0):
+    """Close old benchmark fixture windows before any fixture file is touched.
+
+    Deleting files under an open rename editor can leave Finder showing an error dialog. If Finder
+    refuses, send Escape to Finder only (cancels a rename or dismisses a dialog) and try again.
+    Personal Finder windows are preserved.
+    """
+    script = (
+        "tell application \"Finder\"\n"
+        " set remaining to 0\n"
+        " repeat with i from (count of Finder windows) to 1 by -1\n"
+        "  try\n"
+        "   set w to Finder window i\n"
+        "   if (POSIX path of ((target of w) as alias)) contains \"/mac_ax_bench_\" then close w\n"
+        "  end try\n"
+        " end repeat\n"
+        " repeat with i from 1 to (count of Finder windows)\n"
+        "  try\n"
+        "   if (POSIX path of ((target of (Finder window i)) as alias)) contains \"/mac_ax_bench_\" then "
+        "set remaining to remaining + 1\n"
+        "  end try\n"
+        " end repeat\n"
+        " return remaining\n"
+        "end tell"
+    )
+    problem = "unknown"
+    for attempt in range(tries):
+        try:
+            remaining = int(osa(script))
+            if remaining == 0:
+                return
+            problem = f"{remaining} benchmark window(s) would not close"
+        except RuntimeError as error:
+            problem = str(error)
+        finder = app_named("Finder")
+        if finder:
+            act.press_key(finder.processIdentifier(), "escape")
+        time.sleep(pause)
+    raise FinderBusy(
+        f"Finder is not ready after {tries} tries ({problem}). Dismiss any Finder dialog, "
+        "cancel any filename being edited, close the benchmark folder windows, then rerun."
+    )
+
+
 def open_finder_folder(path):
-    # Close only old benchmark fixture windows; preserve personal Finder windows.
-    result = osa(
+    osa(
         "on run argv\n"
         " set folderAlias to (POSIX file (item 1 of argv)) as alias\n"
         " tell application \"Finder\"\n"
-        "  set closedCount to 0\n"
-        "  repeat with i from (count of Finder windows) to 1 by -1\n"
-        "   set w to Finder window i\n"
-        "   try\n"
-        "    set folderPath to POSIX path of ((target of w) as alias)\n"
-        "    if folderPath contains \"/mac_ax_bench_\" then\n"
-        "     close w\n"
-        "     set closedCount to closedCount + 1\n"
-        "    end if\n"
-        "   end try\n"
-        "  end repeat\n"
         "  activate\n"
         "  open folderAlias\n"
         "  delay 0.5\n"
         "  if (count of Finder windows) > 0 then set current view of front Finder window to list view\n"
-        "  return \"CLOSED_OLD_BENCH_WINDOWS=\" & (closedCount as text)\n"
         " end tell\n"
         "end run",
         str(path),
     )
-    print("FINDER_SETUP:", result, flush=True)
     time.sleep(0.7)
 
 
@@ -316,6 +355,7 @@ def task1_verify(ctx, result):
 
 def task2_reset(root):
     front = current_front_pid()
+    close_bench_finder_windows()
     folder = root / "task2" / "rename-folder"
     folder.mkdir(parents=True, exist_ok=True)
     names = [f"decoy-{i:02d}.txt" for i in range(12)] + ["draft-to-rename.txt"]
@@ -409,6 +449,7 @@ def task4_reset(root):
     front = current_front_pid()
     folder = root / "task4" / "long-list"
     destination = folder / "Destination"
+    close_bench_finder_windows()
     destination.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("*.txt"):
         old.unlink()
@@ -464,8 +505,18 @@ def task5_reset(root):
     restore_front(front)
     expected = source.replace("STATUS: PENDING", "STATUS: APPROVED", 1)
     return {
-        "prompt": (f"In the open TextEdit document, replace only 'STATUS: PENDING' with "
-                   f"'STATUS: APPROVED'. Save a copy as {output}; keep the original intact."),
+        "prompt": (f"First create the copy; do not edit the source. In TextEdit, "
+                   "press_key once on a current element id with key='s' and modifiers='cmd+shift'. "
+                   "This opens TextEdit's Duplicate name popover. Call windows(app='TextEdit'), "
+                   "then observe the window titled 'original copy'. In its AXPopover, use "
+                   f"set_text once on the focused Name AXTextField to '{output.name}'. "
+                   "Press Return once, then observe until the window title shows 'edited-copy'. "
+                   "If the title is still changing, only observe; do not repeat the rename or shortcut. "
+                   "After the copy title is confirmed, replace only 'STATUS: PENDING' with "
+                   "'STATUS: APPROVED' in the copy, preserving all other text. Observe and confirm "
+                   "the changed value, then save the copy with Cmd+S and observe once more. "
+                   "Stop and report if the duplicate window, renamed title, text edit, or saved "
+                   "state cannot be confirmed. Leave the original unchanged."),
         "original": str(original), "output": str(output), "source": source, "expected": expected,
     }
 
@@ -619,6 +670,7 @@ def task8_verify(ctx, result):
         "target_saved": target_ok,
         "original_intact": original_ok,
         "person_input_ok": person_input_ok,
+        "note_focus_ready": ctx["note_focus_ready"],
         "front_stayed": front_stayed,
         "mouse_stayed": mouse_stayed,
         "agent_saw_change": agent_saw_change,
@@ -645,40 +697,120 @@ def percentile(values, percentage):
     return ordered[index]
 
 
-def summarize(task_id, rows, requested, model, timeout):
-    valid = [row for row in rows if not row.get("setup_failed")]
-    name = TASKS[task_id]["name"]
-    print(f"\n===== TASK {task_id}: {name} (N={len(valid)} measured runs, "
-          f"requested={requested}, model={model}, timeout={timeout}s) =====")
-    if not valid:
-        print("no measured runs")
+def is_rate_limited(row):
+    """An HTTP 429 from OpenRouter or the model provider ended this run."""
+    error = str(row.get("error") or "")
+    return "RateLimitError" in error or "Error code: 429" in error
+
+
+def is_daily_cap(row):
+    """The account's daily free-request cap is used up, so every later run would fail too."""
+    return is_rate_limited(row) and "free-models-per-day" in str(row.get("error"))
+
+
+def acted(row):
+    """The agent used a tool that can change something, so its effects must be reported."""
+    return any(name not in READ_ONLY_TOOLS for name in row.get("calls") or [])
+
+
+def show_box(title, lines):
+    print("\n" + "=" * 72)
+    print(title)
+    print("-" * 72)
+    for line in lines:
+        print("  " + line)
+    print("=" * 72, flush=True)
+
+
+def ask_for_key():
+    """Ask for the API key on screen. It is kept in this process only and never printed or saved."""
+    if os.environ.get("OPENROUTER_API_KEY"):
         return
-    # Prompt-to-end latency applies to every measured attempt, including attempts
-    # that ended in a harness/API error. Those failures are reported separately below.
+    if not sys.stdin.isatty():
+        raise SystemExit("BLOCKED: OPENROUTER_API_KEY is not set. No benchmark runs were started.")
+    show_box("ACTION NEEDED: OpenRouter API key", [
+        "1. Open https://openrouter.ai/keys and copy your key.",
+        "2. Paste it below and press Enter. Nothing appears while you paste; that is normal.",
+    ])
+    key = getpass.getpass("OpenRouter API key: ").strip()
+    if not key:
+        raise SystemExit("BLOCKED: no key was entered. No benchmark runs were started.")
+    os.environ["OPENROUTER_API_KEY"] = key
+
+
+def confirm_start(task_ids, count, assume_yes):
+    """Show what the person must do before setup starts closing and opening windows."""
+    names = ", ".join(f"{task_id} ({TASKS[task_id]['name']})" for task_id in task_ids)
+    show_box("BEFORE YOU START", [
+        f"Tasks: {names}; {count} run(s) each.",
+        "1. Save your TextEdit work. Setup closes ALL TextEdit documents WITHOUT saving.",
+        "2. Finish any Finder rename and close any Finder error dialog.",
+        "3. After you press Enter, do not touch the keyboard or mouse until you see FINISHED",
+        "   or STOPPED. Windows will open and close by themselves.",
+    ])
+    if assume_yes or not sys.stdin.isatty():
+        return
+    try:
+        input("Press Enter to start, or Ctrl+C to cancel: ")
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("\nCancelled. No benchmark runs were started.")
+
+
+def summarize(task_id, rows, requested, model, timeout):
+    setup_ok = [row for row in rows if not row.get("setup_failed")]
+    valid = [row for row in setup_ok if not is_rate_limited(row)]
+    cut_off = sum(is_rate_limited(row) and acted(row) for row in setup_ok)
+    rate_limited = len(setup_ok) - len(valid) - cut_off
+    name = TASKS[task_id]["name"]
+    setup_failures = sum(bool(row.get("setup_failed")) for row in rows)
+    if not valid:
+        print(f"TASK {task_id} {name}: no measured runs; rate_limited_not_measured={rate_limited}; "
+              f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}")
+        print_runs(rows)
+        return
     durations = [row["elapsed"] for row in valid if "elapsed" in row]
     answered = [row for row in valid if row.get("final") is not None]
     false_done = sum(row.get("false_done", False) for row in valid)
     focus_runs = sum(row.get("focus_moves", 0) > 0 for row in valid)
     mouse_runs = sum(row.get("mouse_moves", 0) > 0 for row in valid)
-    print(f"passes (independent verifier + within timeout): {sum(r.get('ok', False) for r in valid)}/{len(valid)}")
-    print(f"timeouts: {sum(r.get('timed_out', False) for r in valid)}/{len(valid)}")
-    print(f"false 'done' claims: {false_done}/{len(answered)} completed responses "
-          f"({false_done}/{len(valid)} total runs)")
-    print(f"front-app changes: {focus_runs}/{len(valid)} runs; cursor moves: {mouse_runs}/{len(valid)} runs")
-    if durations:
-        print(f"prompt-to-end p50 / p95: {statistics.median(durations):.2f}s / "
-              f"{percentile(durations, 95):.2f}s (N={len(durations)} measured attempts; "
-              "nearest-rank p95; includes harness errors)")
-    else:
-        print("prompt-to-end p50 / p95: unavailable (no timed attempts)")
-    print(f"harness errors: {sum(bool(r.get('error')) for r in valid)}/{len(valid)}")
+    passes = sum(bool(row.get("ok")) for row in valid)
+    timeouts = sum(bool(row.get("timed_out")) for row in valid)
+    harness_errors = sum(bool(row.get("error")) for row in valid)
+    p50 = f"{statistics.median(durations):.2f}s" if durations else "unavailable"
+    p95 = f"{percentile(durations, 95):.2f}s" if durations else "unavailable"
+    print(
+        f"TASK {task_id} {name}: pass={passes}/{len(valid)}; timeout={timeouts}/{len(valid)}; "
+        f"false_done={false_done}/{len(answered)} answered ({false_done}/{len(valid)} total); "
+        f"focus_moves={focus_runs}/{len(valid)}; cursor_moves={mouse_runs}/{len(valid)}; "
+        f"p50={p50}; p95={p95} nearest-rank (N={len(durations)}); "
+        f"harness_errors={harness_errors}/{len(valid)}; rate_limited_not_measured={rate_limited}; "
+        f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}; "
+        f"requested={requested}; timeout={timeout}s; model={model}"
+    )
+    print_runs(rows)
+
+
+def print_runs(rows):
     for index, row in enumerate(rows, 1):
         if row.get("setup_failed"):
             print(f"run {index}: setup failed: {row.get('error')}")
+        elif is_rate_limited(row):
+            label = ("CUT OFF AFTER ACTING (rate limit; check what it changed)" if acted(row)
+                     else "NOT MEASURED (rate limit before any action)")
+            print(f"run {index}: {label}; verifier={str(row.get('why')).replace(chr(10), ' ')[:180]}")
         else:
-            print(f"run {index}: pass={row.get('ok')} timeout={row.get('timed_out')} "
-                  f"false_done={row.get('false_done')} elapsed={row.get('elapsed', 0):.2f}s "
-                  f"reason={row.get('why')}")
+            details = (
+                f"run {index}: {'PASS' if row.get('ok') else 'FAIL'}; "
+                f"timeout={row.get('timed_out')}; false_done={row.get('false_done')}; "
+                f"elapsed={row.get('elapsed', 0):.2f}s"
+            )
+            reason = row.get("why")
+            error = row.get("error")
+            if reason:
+                details += f"; verifier={str(reason).replace(chr(10), ' ')[:180]}"
+            if error:
+                details += f"; error={str(error).replace(chr(10), ' ')[:180]}"
+            print(details)
 
 
 def remove_note(note_id):
@@ -692,14 +824,13 @@ def remove_note(note_id):
     )
 
 
-def main(task_ids, count, model, timeout, data_dir, results_dir):
-    
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        raise SystemExit("BLOCKED: OPENROUTER_API_KEY is not set. No benchmark runs were started.")
+def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, assume_yes=False):
+    ask_for_key()
 
     # Fail fast (and request the system prompt) before preparing fixtures or
     # launching the MCP server. The user must grant permission explicitly.
     require_accessibility_permission()
+    confirm_start(task_ids, count, assume_yes)
 
     root = Path(data_dir) if data_dir else Path(tempfile.mkdtemp(prefix="mac_ax_bench_"))
     root.mkdir(parents=True, exist_ok=True)
@@ -710,14 +841,23 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
     print(f"Results directory: {output_dir}")
     print(f"Timeout is {timeout}s per prompt-to-end run; fixture setup is outside the timer.")
     note_ids = set()
+    remaining = []
 
-    for task_id in task_ids:
+    for position, task_id in enumerate(task_ids):
         task = TASKS[task_id]
         rows = []
         for index in range(count):
-            print(f"\n===== TASK {task_id} ({task['name']}) RUN {index + 1}/{count} =====", flush=True)
+            if verbose:
+                print(f"\n===== TASK {task_id} ({task['name']}) RUN {index + 1}/{count} =====", flush=True)
+            else:
+                print(f"Task {task_id} attempt {index + 1}/{count} (timeout={timeout}s)", flush=True)
             try:
-                context = task["reset"](root)
+                with ExitStack() as output:
+                    if not verbose:
+                        quiet_sink = output.enter_context(open(os.devnull, "w"))
+                        output.enter_context(redirect_stdout(quiet_sink))
+                        output.enter_context(redirect_stderr(quiet_sink))
+                    context = task["reset"](root)
             except Exception as error:
                 error_traceback = "".join(
                     traceback.format_exception(type(error), error, error.__traceback__)
@@ -726,14 +866,16 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
                     f"SETUP FAILED: {type(error).__name__}: {error!r}",
                     flush=True,
                 )
-                traceback.print_exception(
-                    type(error), error, error.__traceback__,
-                )
+                if verbose:
+                    traceback.print_exception(type(error), error, error.__traceback__)
                 rows.append({
                     "setup_failed": True,
                     "error": repr(error),
                     "error_traceback": error_traceback,
                 })
+                if isinstance(error, FinderBusy):
+                    print(f"Stopping task {task_id}: later attempts would not start from the same state.")
+                    break
                 continue
 
             if context.get("note_id"):
@@ -757,9 +899,18 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
 
             prompt_start = time.monotonic()
             try:
-                agent_result = asyncio.run(run(
-                    context["prompt"], model, 30, timeout, during_tool=during_tool
-                ))
+                with ExitStack() as output:
+                    if not verbose:
+                        quiet_sink = output.enter_context(open(os.devnull, "w"))
+                        output.enter_context(redirect_stdout(quiet_sink))
+                        # Keep server diagnostics and harness tracebacks as evidence for this run.
+                        log_path = output_dir / f"server_task{task_id}_run{index + 1}.log"
+                        log_file = output.enter_context(open(log_path, "a", encoding="utf-8"))
+                        output.enter_context(redirect_stderr(log_file))
+                    agent_result = asyncio.run(run(
+                        context["prompt"], model, 30, timeout,
+                        during_tool=during_tool,
+                    ))
             except Exception as error:
                 error_traceback = "".join(
                     traceback.format_exception(type(error), error, error.__traceback__)
@@ -783,9 +934,8 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
                     f"\nHARNESS ERROR: {type(error).__name__}: {error!r}",
                     flush=True,
                 )
-                traceback.print_exception(
-                    type(error), error, error.__traceback__,
-                )
+                if verbose:
+                    traceback.print_exception(type(error), error, error.__traceback__)
             if typing_thread:
                 typing_thread.join(timeout=10)
 
@@ -806,10 +956,11 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
                 "error": agent_result.get("error"),
             }
             rows.append(row)
-            print("INDEPENDENT VERIFIER:", {
-                key: row.get(key) for key in ("ok", "correct_ignoring_timeout", "false_done",
-                                              "timed_out", "elapsed", "why")
-            }, flush=True)
+            if verbose:
+                print("INDEPENDENT VERIFIER:", {
+                    key: row.get(key) for key in ("ok", "correct_ignoring_timeout", "false_done",
+                                                  "timed_out", "elapsed", "why")
+                }, flush=True)
             if context.get("note_id"):
                 try:
                     remove_note(context["note_id"])
@@ -821,10 +972,15 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
                     close_safari_fixture(context["source_url"])
                 except Exception as error:
                     print(f"Synthetic Safari window cleanup failed: {error}")
+            if is_daily_cap(row):
+                remaining = list(task_ids[position:])
+                break
 
         output = output_dir / f"bench_task{task_id}.json"
         output.write_text(json.dumps(rows, indent=2, default=str), encoding="utf-8")
         summarize(task_id, rows, count, model, timeout)
+        if remaining:
+            break
 
     for note_id in note_ids:
         try:
@@ -832,17 +988,35 @@ def main(task_ids, count, model, timeout, data_dir, results_dir):
         except Exception as error:
             print(f"Synthetic Notes cleanup failed for {note_id}: {error}")
     print(f"\nResults written under {output_dir}. Synthetic files remain under {root} for inspection.")
+    if remaining:
+        command = ["python", "bench.py", "--task", ",".join(remaining), "--n", str(count),
+                   "--timeout", str(timeout), "--model", model]
+        show_box("STOPPED: today's free OpenRouter requests are used up", [
+            "You can use the keyboard and mouse again.",
+            "1. Add credits at https://openrouter.ai/settings/credits, or wait for the daily reset",
+            "   (reported as midnight UTC, 5:30 am in India).",
+            "2. Then run this to continue with the tasks that are left:",
+            "   " + shlex.join(command),
+        ])
+    else:
+        show_box("FINISHED: you can use the keyboard and mouse again", [f"Results: {output_dir}"])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--task", default="all", help="1-8 or all")
+    parser.add_argument("--task", default="all", help="1-8, a comma-separated list such as 3,5,6, or all")
     parser.add_argument("--n", type=int, default=3, help="repetitions per task")
     parser.add_argument("--model", default=MODEL_DEFAULT)
     parser.add_argument("--timeout", type=int, default=TIMEOUT_DEFAULT)
     parser.add_argument("--data-dir", help="preserve synthetic fixtures here; default is a fresh temp dir")
     parser.add_argument("--results-dir", default="benchmark_results",
                         help="parent directory for a new timestamped result directory")
+    parser.add_argument("--verbose", action="store_true",
+                        help="show full model, tool-call, and server logs in the terminal "
+                             "(default: server logs go to server_task<T>_run<N>.log in the results directory)")
+    parser.add_argument("--yes", action="store_true", help="start without waiting for Enter")
     args = parser.parse_args()
-    ids = list(TASKS) if args.task == "all" else [args.task]
-    main(ids, args.n, args.model, args.timeout, args.data_dir, args.results_dir)
+    ids = list(TASKS) if args.task == "all" else [item.strip() for item in args.task.split(",")]
+    if any(item not in TASKS for item in ids):
+        parser.error("--task must be 1-8, a comma-separated list such as 3,5,6, or all")
+    main(ids, args.n, args.model, args.timeout, args.data_dir, args.results_dir, args.verbose, args.yes)

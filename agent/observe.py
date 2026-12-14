@@ -455,7 +455,8 @@ def _pick_window(ax_app, title=None, candidates=None, *, evidence=None):
     return window, source
 
 
-def _window_identity(pid, window, candidates=None, *, require_unique_title=False, evidence=None):
+def _window_identity(pid, window, candidates=None, *, selected_source=None,
+                     require_unique_title=False, evidence=None):
     """Resolve the identity and record which corroboration checks actually ran."""
     if evidence is None:
         evidence = {}
@@ -485,7 +486,31 @@ def _window_identity(pid, window, candidates=None, *, require_unique_title=False
     enumerated = [w for w, source in candidates if source == "windows"]
     evidence["enumerated_count"] = len(enumerated)
     if not enumerated:
-        evidence["outcome"] = "no_enumerated_window"
+        # Some apps expose their window through AXMainWindow and
+        # AXFocusedWindow but leave AXWindows empty. In that case, accept the
+        # identifier only when the selected AXMainWindow is the same native
+        # element as every focused-window reference. The app-designated main
+        # window and its matching focused-window reference corroborate this
+        # target across AX entry points.
+        main_windows = [w for w, source in candidates if source == "main"]
+        focused_windows = [w for w, source in candidates if source == "focused"]
+        main_focus_match = (
+            selected_source == "main"
+            and any(same_ax_element(w, window) for w in main_windows)
+            and bool(focused_windows)
+            and all(same_ax_element(w, window) for w in focused_windows)
+        )
+        if not main_focus_match:
+            evidence["outcome"] = "fallback_not_corroborated"
+            return None
+        try:
+            identifier = read_attr(window, kAXIdentifierAttribute, statuses=statuses)
+            if identifier:
+                evidence["outcome"] = "ax_identifier_verified_by_main_focus"
+                return f"AXIdentifier:{identifier}"
+            evidence["outcome"] = "ax_identifier_missing"
+        except (ElementGone, AXFailure, AXUnavailable) as exc:
+            evidence.update(outcome="ax_identifier_read_error", failure=str(exc))
         return None
     # A main/focused fallback cannot certify that its own AXIdentifier is unique.
     for index, (candidate, source) in enumerate(candidates):
@@ -551,8 +576,14 @@ def observe_window(pid, title=None):
         raise NoWindow(f"pid {pid} has no matching AXWindow (AXWindows, AXMainWindow, AXFocusedWindow checked)")
     process_token = _process_start_token(pid)
     try:
-        identity = _window_identity(pid, window, candidates, require_unique_title=title is not None,
-                                    evidence=evidence)
+        identity = _window_identity(
+            pid,
+            window,
+            candidates,
+            selected_source=source,
+            require_unique_title=title is not None,
+            evidence=evidence,
+        )
     except NoWindow:
         debug("window_identity_evidence", "Window identity is ambiguous", **evidence)
         raise
@@ -598,6 +629,8 @@ def render(snap):
         flags += ", TRUNCATED"
     if snap.read_errors:
         flags += f", {snap.read_errors} unreadable attribute(s)"
+    if snap.window_identity is None:
+        flags += ", window identity unavailable (actions blocked)"
     lines = [f'[snapshot s{snap.version}] window "{snap.window_title}" ({flags})']
     for node in snap.nodes:
         parts = [f"{'  ' * node.depth}{node.id} {node.role}"]

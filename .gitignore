@@ -15,5 +15,7 @@ __pycache__/
 *.pid
 benchmark_results/
 bench_task*.json
+!/bench_task1.json
+!/bench_task3.json
 *.bak
 *.bak_*

@@ -96,8 +96,8 @@ M0 env/hello DONE. M1 observation DONE. M2 action pipeline and tree diffs implem
 process/window checks, and safe rejection implemented. M4 process-targeted input and continuous
 front-app/mouse sampling implemented. M5 MCP server implemented with the official `mcp` SDK. M6
 live harness implemented. M7 all eight benchmark scenarios, resets, independent verifiers, and
-statistics implemented. M8 README, design note, and results report written. Current revision has
-not completed live GUI benchmark runs because `GEMINI_API_KEY` is absent.
+statistics implemented. M8 README, design note, and results report written. The current revision has
+live runs of task 2 only; a full eight-task benchmark run is still needed (see `RESULTS.md`).
 
 ## Current state (UPDATE THIS after each milestone)
 - Implemented: observation, role/label fingerprints, strong/weak target checks, snapshot-scoped
@@ -107,11 +107,33 @@ not completed live GUI benchmark runs because `GEMINI_API_KEY` is absent.
   Task 8 uses a synthetic Notes text driver during a TextEdit action; it does not simulate a live
   human participant.
 - Benchmark: tasks 1-8 have deterministic fixture/reset and independent-verifier code. The
-  current benchmark command exits before opening apps when `GEMINI_API_KEY` is missing. Existing
-  root JSON artifacts cover only earlier task 1 and task 3 prototypes; see `RESULTS.md`.
+  harness calls models through OpenRouter (`openrouter_adapter.py`); `bench.py` exits before opening
+  apps when `OPENROUTER_API_KEY` is missing. Existing root JSON artifacts cover only earlier task 1 and task 3 prototypes; see `RESULTS.md`.
+- Logs: by default `bench.py` writes each run's server stderr and harness tracebacks to
+  `server_task<T>_run<N>.log` in that run's results directory. With `--verbose` they go to the
+  terminal's stderr instead and no log file is written.
+- Finder reset (tasks 2 and 4): old benchmark windows are closed before fixtures are touched, with
+  Escape sent to Finder if it refuses; if it stays busy, the remaining attempts of that task are
+  skipped. Tested with stubs only, not yet against a live stuck Finder.
+- Task 5: setup opens TextEdit in the background again and restores the front app, as in the other
+  tasks. HYPOTHESIS: its Cmd+Shift+S step still works with TextEdit in the background; no run has
+  checked this yet.
+- `bench.py` shows on-screen instructions (key, checklist, FINISHED/STOPPED) and stops at the daily
+  free-request cap with a resume command. Runs ended by a 429 are left out of pass rates, but those
+  where the agent had already acted are counted as `cut_off_after_acting` with their verifier result.
+- Task 8 live run (2026-12-14 16:07) failed. Probes on 2026-12-14 found why:
+  - With TextEdit in the background its Save, Save As and Duplicate menu items are disabled, so their
+    shortcuts do nothing. Posting an NSEvent type 13 (AppKitDefined), subtype 1, to the TextEdit pid
+    enabled them, and Cmd+Shift+S then opened the Duplicate popover; the front app did not change.
+    Subtype 2 disabled them again. Not yet in the agent. A complete background save is UNPROVEN.
+  - TextEdit autosaves in place: a background edit reached the original file after 31 s with no save.
+    The task 8 original changed on disk 14 s BEFORE the agent's Cmd+S, so autosave explains it.
+  - TextEdit deadlocked in a probe that duplicated, renamed, then set AXValue (main thread stuck in
+    NSDocument _checkAutosaving...). HYPOTHESIS: the edit ran before the rename had finished.
+  - The simulated typing needs an open Notes window; Notes was running with none. Fix not yet tested.
 - Open questions: WindowServer-to-AX bounds matching is a conservative hypothesis and needs runs
-  with Accessibility and WindowServer permissions on the target Mac. No live run of this revision
-  has validated the GUI event/focus behavior. The EVALUATION.md grading criteria were not provided.
+  with Accessibility and WindowServer permissions on the target Mac. Live task 2
+  runs recorded no front-app or cursor changes; the other tasks are unvalidated on this revision. The EVALUATION.md grading criteria were not provided.
 
 ## Definition of done for any change
 Imports clean, demo script for that step runs, no duplicate definitions, rules above intact,

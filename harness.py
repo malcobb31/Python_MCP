@@ -22,8 +22,13 @@ SYSTEM = (
     "Call observe first. Element ids are valid only for their snapshot. "
     "Before an action the server compares the live tree with your last observation; "
     "if it says REJECTED, do nothing else with those ids and inspect the current tree it returns. "
+    "If the observation says window identity is unavailable, stop and report that the task is blocked; "
+    "do not keep retrying actions. "
     "Use focus(id) and confirm verdict: verified before type_text. set_text writes directly to the "
     "named accessibility element. Keyboard shortcuts are posted to the app process. "
+    "For press_key, modifiers are a string joined with '+', such as 'cmd+shift'; never write "
+    "'cmd shift'. Do not repeat a shortcut after delivered-unverified; inspect the current tree "
+    "and stop if its effect is still unclear. "
     "After each action, inspect the tree diff. delivered means only that an event was accepted. "
     "An action result advances the snapshot but does not include all new element ids; call observe "
     "before your next action. "
@@ -83,6 +88,7 @@ async def run(
     final: Optional[str] = None
     steps = 0
     calls_made: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
     phases: list[tuple[str, float, float]] = []
     addressed_names: set[str] = set()
@@ -112,6 +118,7 @@ async def run(
 
     def on_tool_call(name: str, args: dict[str, Any]) -> None:
         calls_made.append(name)
+        tool_calls.append({"tool": name, "args": args})
         if name == "observe" and isinstance(args.get("app"), str):
             addressed_names.add(args["app"])
         print(
@@ -151,7 +158,7 @@ async def run(
     try:
         try:
             async with asyncio.timeout(timeout):
-                async with stdio_client(params) as (reader, writer):
+                async with stdio_client(params, errlog=sys.stderr) as (reader, writer):
                     async with ClientSession(reader, writer) as session:
                         await session.initialize()
                         mcp_tools = (await session.list_tools()).tools
@@ -231,6 +238,7 @@ async def run(
         "rejections": stats["rejections"],
         "unverified": stats["unverified"],
         "calls": calls_made,
+        "tool_calls": tool_calls,
         "tool_results": tool_results,
         "error": run_error,
     }
