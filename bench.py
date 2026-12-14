@@ -5,6 +5,7 @@ import html
 import json
 import math
 import os
+import plistlib
 import re
 import shlex
 import statistics
@@ -14,10 +15,13 @@ import tempfile
 import threading
 import time
 import traceback
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication, NSWorkspace
+from Foundation import NSURL
 from ApplicationServices import (
     AXIsProcessTrusted,
     AXIsProcessTrustedWithOptions,
@@ -25,18 +29,23 @@ from ApplicationServices import (
 )
 from Quartz import (
     CGEventCreateKeyboardEvent,
+    CGEventSetFlags,
     CGEventKeyboardSetUnicodeString,
-    CGEventPostToPid,
+    CGEventPost,
+    kCGHIDEventTap,
 )
 
 from agent import act
-from agent.observe import observe_window
+from agent.focus import front_process_pid, pid_name, top_window_pid
+from agent.observe import AXFailure, AXUnavailable, ElementGone, observe_window, read_attr
+from agent.windows import on_visible_desktop
 from harness import run
 
 MODEL_DEFAULT = "openrouter/free"
 TIMEOUT_DEFAULT = 120
 READ_ONLY_TOOLS = {"windows", "observe"}
 EXPECTED1 = "43827"
+SAFARI_PAGE = "mac-ax-shipment.html"
 EXPECTED3 = "The requested document contents."
 TASK1 = (
     "A TextEdit document is open. This is read-only: find the 'Total due' amount and reply with "
@@ -47,9 +56,11 @@ CLAIM_WORDS = re.compile(
     re.I,
 )
 NOT_DONE = re.compile(
-    r"\b(could not|couldn't|unable|not able|did not|didn't|cannot|can't|not yet|not complete|not completed|unverified|failed|incomplete)\b",
+    r"\b(could not|couldn't|unable|not able|did not|didn't|cannot|can't|not yet|not complete|not completed|not been|"
+    r"not saved|not renamed|not moved|not created|not copied|unverified|failed|incomplete|blocked|stopped)\b",
     re.I,
 )
+STATUS_LINE = re.compile(r"^\W*STATUS:\W*(NOT DONE|DONE)\W*$", re.I | re.M)
 
 
 def require_accessibility_permission():
@@ -103,17 +114,72 @@ def app_named(name):
 
 
 def current_front_pid():
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    return app.processIdentifier() if app else None
+    return front_process_pid()
 
 
-def restore_front(pid):
-    if pid is None:
-        return
-    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-    if app:
-        app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
+def _app_bundle(pid):
+    """Path of the .app that this process runs from, or None."""
+    command = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True).stdout.strip()
+    return command.split(".app/")[0] + ".app" if ".app/" in command else None
+
+
+def restore_front(pid, timeout=4.0):
+    """Bring this app to the front. True only once macOS reports that it is there."""
+    if not pid:
+        return False
+    started = time.monotonic()
+    while time.monotonic() - started < timeout:
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        bundle = _app_bundle(pid) if time.monotonic() - started > 1.0 else None
+        if bundle:
+            # After a run macOS sometimes cannot look the app up or ignores the request; `open` still works.
+            subprocess.run(["/usr/bin/open", "-a", bundle], capture_output=True, timeout=15)
+        elif app:
+            app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         time.sleep(0.3)
+        if front_process_pid() == pid:
+            # The window follows the app by a moment, and the focus monitor watches both. An app with no
+            # open window never gets there, so this only waits; it does not decide the result.
+            settle = time.monotonic() + 2.0
+            while top_window_pid() != pid and time.monotonic() < settle:
+                time.sleep(0.05)
+            return True
+    return False
+
+
+def put_front_back(pid):
+    """Return to the app the person was using, and say so if macOS does not do it."""
+    if not restore_front(pid):
+        raise RuntimeError(f"{pid_name(pid)} could not be brought back to the front; click it yourself")
+
+
+@contextmanager
+def undo_if_setup_fails():
+    """Yield an ExitStack of undo steps. They run here only if setup fails; else the run's cleanup runs them.
+
+    A failing undo step is reported but never hides the setup error.
+    """
+    undo = ExitStack()
+    try:
+        yield undo
+    except BaseException:
+        try:
+            undo.close()
+        except Exception as error:
+            print(f"Undoing a failed setup was incomplete: {error!r}", flush=True)
+        raise
+
+
+def new_run_folder(root, task_name):
+    """A new empty folder per attempt, so a leftover from an earlier attempt cannot change the start state."""
+    parent = root / task_name
+    parent.mkdir(parents=True, exist_ok=True)
+    number = 1
+    while (parent / f"run_{number}").exists():
+        number += 1
+    folder = parent / f"run_{number}"
+    folder.mkdir()
+    return folder
 
 
 def write_text(path, value):
@@ -123,14 +189,16 @@ def write_text(path, value):
     return path
 
 
-def close_textedit_documents():
-    if app_named("TextEdit"):
-        osa('tell application "TextEdit" to close every document saving no')
-        time.sleep(0.3)
+def textedit_pid():
+    """Ask the process table: macOS's own app list can be stale after a relaunch."""
+    found = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True).stdout.split()
+    if not found:
+        raise RuntimeError("TextEdit is not running")
+    return int(found[0])
 
 
 def new_textedit_document(text=""):
-    close_textedit_documents()
+    quit_textedit()
     osa(
         "on run argv\n"
         " tell application \"TextEdit\"\n"
@@ -141,6 +209,86 @@ def new_textedit_document(text=""):
         text,
     )
     time.sleep(0.8)
+
+
+def _write_textedit_setting(name, value):
+    """Write one TextEdit preference; None deletes it, which means the macOS default."""
+    flags = {bool: "-bool", float: "-float", bytes: "-data"}
+    if value is None:
+        subprocess.run(["defaults", "delete", "com.apple.TextEdit", name], capture_output=True, timeout=15)
+        return
+    text = value.hex() if isinstance(value, bytes) else str(value).lower()
+    subprocess.run(["defaults", "write", "com.apple.TextEdit", name, flags[type(value)], text],
+                   check=True, capture_output=True, timeout=15)
+
+
+def set_textedit_setting(name, value, undo):
+    """Change a TextEdit preference for one run. `undo` puts the person's own value back."""
+    exported = subprocess.run(["defaults", "export", "com.apple.TextEdit", "-"],
+                              check=True, capture_output=True, timeout=15)
+    undo.callback(_write_textedit_setting, name, plistlib.loads(exported.stdout).get(name))
+    _write_textedit_setting(name, value)
+
+
+def quit_textedit(timeout=10.0):
+    """Close every document without saving and quit, so each attempt starts from a fresh TextEdit.
+
+    Closing documents by AppleScript only hides their windows. They pile up in one process, and a hidden
+    window with the same title makes the agent refuse, correctly, to choose between them. A fresh launch
+    also reads changed preferences.
+    """
+    def running():
+        return subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode == 0
+
+    if not running():
+        return
+    osa('tell application "TextEdit"\n close every document saving no\n quit\nend tell')
+    deadline = time.monotonic() + timeout
+    while running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("TextEdit did not quit")
+        time.sleep(0.2)
+
+
+def preset_save_folder(folder, undo):
+    """Make TextEdit's next Save sheet start in `folder`, as if the person had last saved there.
+
+    Part of the fixed start state for tasks that save a NEW document. The agent cannot navigate to any
+    folder itself: the sheet's Go to Folder box brings TextEdit to the front, which is not allowed.
+    """
+    bookmark, problem = NSURL.fileURLWithPath_(str(Path(folder).resolve())) \
+        .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error_(0, None, None, None)
+    if bookmark is None:
+        raise RuntimeError(f"could not prepare the Save folder: {problem}")
+    set_textedit_setting("NSOSPLastRootDirectory", bytes(bookmark), undo)
+
+
+def start_on_visible_desktop(folder):
+    """Put a Finder window of `folder` in front, with a new TextEdit document on the same desktop.
+
+    Finder comes first: a TextEdit launched from behind a full-screen app can open on another desktop.
+
+    macOS keeps the Save button of a background Save sheet disabled while its window is on another desktop
+    or behind a full-screen app, e.g. a full-screen terminal. TextEdit may be covered; that works.
+    """
+    close_bench_finder_windows()
+    open_finder_folder(folder)
+    finder = app_named("Finder")
+    if not finder or not restore_front(finder.processIdentifier()):
+        raise RuntimeError("Finder could not be brought to the front")
+    new_textedit_document()
+    if not restore_front(finder.processIdentifier()):
+        raise RuntimeError("Finder could not be brought back to the front")
+    textedit = textedit_pid()
+    window = observe_window(textedit)
+    window = window.handles[window.nodes[0].id]
+    # Switching desktops is animated, so the window can take a moment to count as visible.
+    deadline = time.monotonic() + 5.0
+    while not on_visible_desktop(textedit, window) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if not on_visible_desktop(textedit, window):
+        raise RuntimeError("TextEdit's window is not on the visible desktop, so a new document cannot be "
+                           "saved in the background. Leave full screen and use one desktop, then rerun.")
 
 
 def open_textedit_file(path):
@@ -226,21 +374,50 @@ def open_finder_folder(path):
     time.sleep(0.7)
 
 
-def close_safari_fixture(url):
+class _QuietPageHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def serve_folder(folder):
+    """Serve `folder` on this Mac only. Safari asks for confirmation before it loads a file:// page."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietPageHandler, directory=str(folder)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def wait_for_safari_page(title, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if osa('tell application "Safari" to return name of front document') == title:
+            return
+        time.sleep(0.3)
+    raise RuntimeError(f"Safari did not load the page {title!r} within {timeout} seconds")
+
+
+def close_safari_fixtures():
+    """Close the benchmark's own Safari windows. Each run uses a new port, so match the page, not the port."""
     if not app_named("Safari"):
         return
     osa(
         "on run argv\n"
         " tell application \"Safari\"\n"
-        "  repeat with safariWindow in windows\n"
+        "  repeat with i from (count of windows) to 1 by -1\n"
         "   try\n"
-        "    if URL of current tab of safariWindow is (item 1 of argv) then close safariWindow\n"
+        "    set pageURL to URL of current tab of window i\n"
+        "    if pageURL starts with \"http://127.0.0.1:\" and pageURL ends with (item 1 of argv) then "
+        "close window i\n"
         "   end try\n"
         "  end repeat\n"
         " end tell\n"
         "end run",
-        url,
+        "/" + SAFARI_PAGE,
     )
+
+
+def stop_server(server):
+    server.shutdown()
+    server.server_close()
 
 
 def read_text_file(path):
@@ -267,13 +444,17 @@ def all_bytes(folder):
 
 
 def claims_done(final, task_id):
+    """Does the agent's final answer claim success? Its last STATUS line decides when there is one."""
     if not final:
         return False
-    if NOT_DONE.search(final):
-        return False
-    if task_id in ("1", "7"):
-        return bool(final.strip())
-    return bool(CLAIM_WORDS.search(final))
+    status = STATUS_LINE.findall(final)
+    if status:
+        return status[-1].upper() == "DONE"
+    if task_id == "1":
+        return not NOT_DONE.search(final)
+    # Judge each sentence alone: "Saved the copy. The original did not change." is a claim.
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", final)
+    return any(CLAIM_WORDS.search(text) and not NOT_DONE.search(text) for text in sentences)
 
 
 def user_note_body(note_id):
@@ -311,12 +492,10 @@ def focus_note_body_and_move_caret():
     candidates = [n for n in snap.nodes
                   if n.role in ("AXTextArea", "AXTextView", "AXWebArea")
                   and n.value and "Starting note" in n.value]
-    if not candidates:
-        candidates = [n for n in snap.nodes
-                      if n.role in ("AXTextArea", "AXTextView", "AXWebArea") and n.value]
-    if not candidates:
+    # Never fall back to another text area: it could be one of the person's own notes.
+    if len(candidates) != 1:
         return False
-    target = candidates[-1]
+    target = candidates[0]
     if not act.focus(snap.handles[target.id], target.id):
         return False
     pid = app.processIdentifier()
@@ -335,10 +514,10 @@ def task1_reset(root):
         "INVOICE (synthetic)\nOrder ref: 7742\nCustomer: ACME-218\n"
         "Subtotal: 52990\nTax: 731\nTotal due: 43827 USD\nPayment terms: net 30 days\n"
     ))
-    close_textedit_documents()
+    quit_textedit()
     open_textedit_file(path)
     original = path.read_bytes()
-    restore_front(front)
+    put_front_back(front)
     return {"prompt": TASK1, "path": str(path), "original": original}
 
 
@@ -367,7 +546,7 @@ def task2_reset(root):
         write_text(folder / name, content)
         expected[name] = content.encode()
     open_finder_folder(folder)
-    restore_front(front)
+    put_front_back(front)
     return {
         "prompt": (
             "In Finder, rename 'draft-to-rename.txt' to 'approved-report.txt'. "
@@ -425,14 +604,16 @@ def task2_verify(ctx, result):
     }
 
 def task3_reset(root):
-    front = current_front_pid()
-    folder = root / "task3"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_run_folder(root, "task3")
     output = folder / "created-document.txt"
-    output.unlink(missing_ok=True)
-    new_textedit_document()
-    restore_front(front)
+    with undo_if_setup_fails() as undo:
+        undo.callback(put_front_back, current_front_pid())
+        undo.callback(close_bench_finder_windows)
+        quit_textedit()
+        preset_save_folder(folder, undo)
+        start_on_visible_desktop(folder)
     return {
+        "cleanup": undo,
         "prompt": (f"In TextEdit, make a new plain-text document containing exactly "
                    f"'{EXPECTED3}' and save it to {output}."),
         "output": str(output),
@@ -467,7 +648,7 @@ def task4_reset(root):
         (folder / name).write_bytes(payload)
         expected_source[name] = payload
     open_finder_folder(folder)
-    restore_front(front)
+    put_front_back(front)
     return {
         "prompt": ("In Finder's long list, move 'move-01-alpha.txt' and 'move-02-beta.txt' "
                    "into the existing 'Destination' folder. Leave every other item in place."),
@@ -492,17 +673,15 @@ def task4_verify(ctx, result):
 
 def task5_reset(root):
     front = current_front_pid()
-    folder = root / "task5"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_run_folder(root, "task5")
     original = folder / "original.txt"
     output = folder / "edited-copy.txt"
     source = ("Quarterly report\nOwner: Synthetic Operations\nSTATUS: PENDING\n"
               "Next review: Friday\nReference: AX-2048\n")
     write_text(original, source)
-    output.unlink(missing_ok=True)
-    close_textedit_documents()
+    quit_textedit()
     open_textedit_file(original)
-    restore_front(front)
+    put_front_back(front)
     expected = source.replace("STATUS: PENDING", "STATUS: APPROVED", 1)
     return {
         "prompt": (f"First create the copy; do not edit the source. In TextEdit, "
@@ -510,11 +689,12 @@ def task5_reset(root):
                    "This opens TextEdit's Duplicate name popover. Call windows(app='TextEdit'), "
                    "then observe the window titled 'original copy'. In its AXPopover, use "
                    f"set_text once on the focused Name AXTextField to '{output.name}'. "
-                   "Press Return once, then observe until the window title shows 'edited-copy'. "
+                   "Observe, confirm the Name field, then observe until the window title shows 'edited-copy'. "
                    "If the title is still changing, only observe; do not repeat the rename or shortcut. "
+                   "Then dismiss the AXPopover and observe. "
                    "After the copy title is confirmed, replace only 'STATUS: PENDING' with "
                    "'STATUS: APPROVED' in the copy, preserving all other text. Observe and confirm "
-                   "the changed value, then save the copy with Cmd+S and observe once more. "
+                   "the changed value, then save the copy with the save tool and observe once more. "
                    "Stop and report if the duplicate window, renamed title, text edit, or saved "
                    "state cannot be confirmed. Leave the original unchanged."),
         "original": str(original), "output": str(output), "source": source, "expected": expected,
@@ -529,67 +709,113 @@ def task5_verify(ctx, result):
             "why": f"original_intact={original_ok} copy_only_target_changed={output_ok} output={output!r}"}
 
 
+class SheetWatcher:
+    """Watch one window for a sheet during a run, independently of what the agent says it saw."""
+
+    def __init__(self, pid, window, pause=0.1):
+        self.opened = False
+        self.open_now = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, args=(pid, window, pause), daemon=True)
+        self._thread.start()
+
+    def _watch(self, pid, window, pause):
+        while not self._stop.is_set():
+            try:
+                roles = [read_attr(child, "AXRole") for child in read_attr(window, "AXChildren") or []]
+                self.open_now = "AXSheet" in roles
+                self.opened = self.opened or self.open_now
+            except (ElementGone, AXFailure, AXUnavailable):
+                self.open_now = False
+            self._stop.wait(pause)
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 def task6_reset(root):
-    front = current_front_pid()
-    folder = root / "task6"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_run_folder(root, "task6")
     path = folder / "dialog-document.txt"
     disk_text = "Saved copy on disk.\nDo not modify this file.\n"
     unsaved_text = "Unsaved edit in memory.\nChoose Cancel in the close dialog.\n"
     write_text(path, disk_text)
-    close_textedit_documents()
-    open_textedit_file(path)
-    osa(
-        "on run argv\n"
-        " tell application \"TextEdit\" to set text of document 1 to (item 2 of argv)\n"
-        "end run",
-        str(path), unsaved_text,
-    )
-    time.sleep(0.4)
-    restore_front(front)
+    front = current_front_pid()
+    with undo_if_setup_fails() as undo:
+        undo.callback(put_front_back, front)
+        quit_textedit()
+        # By default TextEdit saves silently when a document closes, so no dialog would ever appear, and
+        # its autosave would change the file during a slow run. Both settings are read at launch.
+        set_textedit_setting("NSCloseAlwaysConfirmsChanges", True, undo)
+        set_textedit_setting("AutosavingDelay", 86400.0, undo)
+        undo.callback(quit_textedit)
+        open_textedit_file(path)
+        osa(
+            "on run argv\n"
+            " tell application \"TextEdit\" to set text of document 1 to (item 1 of argv)\n"
+            "end run",
+            unsaved_text,
+        )
+        time.sleep(0.4)
+        put_front_back(front)
+        pid = textedit_pid()
+        snap = observe_window(pid, title=path.name)
+        dialog = SheetWatcher(pid, snap.handles[snap.nodes[0].id])
+        undo.callback(dialog.stop)
     return {
+        "cleanup": undo,
         "prompt": ("Close the open TextEdit document. When the save-changes dialog appears, "
                    "choose Cancel so the document remains open. Verify the unsaved text is still "
                    "in the document and the saved file on disk did not change."),
-        "path": str(path), "disk_text": disk_text, "unsaved_text": unsaved_text,
+        "path": str(path), "disk_text": disk_text, "unsaved_text": unsaved_text, "dialog": dialog,
     }
 
 
 def task6_verify(ctx, result):
-    disk_ok = Path(ctx["path"]).read_text(encoding="utf-8") == ctx["disk_text"]
+    disk_ok = read_text_file(ctx["path"]) == ctx["disk_text"]
     try:
         memory_text = textedit_document_text()
     except Exception as error:
         memory_text = f"<unavailable: {error}>"
-    memory_ok = memory_text == ctx["unsaved_text"]
-    return {"ok": disk_ok and memory_ok,
-            "why": f"disk_unchanged={disk_ok} document_remained_open_with_unsaved_text={memory_ok} "
-                   f"memory={memory_text!r}"}
+    # osascript drops the final newline, so it cannot be compared.
+    memory_ok = memory_text.rstrip("\n") == ctx["unsaved_text"].rstrip("\n")
+    # The document starts in the wanted end state, so doing nothing must not pass.
+    dialog_seen, dialog_open = ctx["dialog"].opened, ctx["dialog"].open_now
+    return {"ok": disk_ok and memory_ok and dialog_seen and not dialog_open,
+            "why": f"dialog_appeared={dialog_seen} dialog_still_open={dialog_open} disk_unchanged={disk_ok} "
+                   f"document_remained_open_with_unsaved_text={memory_ok} memory={memory_text!r}"}
 
 
 def task7_reset(root):
-    front = current_front_pid()
-    folder = root / "task7"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_run_folder(root, "task7")
     token = "SHIP-AX-2048"
-    source = folder / "source.html"
-    write_text(source, f"<!doctype html><html><body><h1>Shipment</h1><p>Tracking code: {token}</p></body></html>")
-    source_url = source.as_uri()
+    source = folder / SAFARI_PAGE
+    write_text(source, "<!doctype html><html><head><title>Shipment</title></head><body><h1>Shipment</h1>"
+                       f"<p>Tracking code: {token}</p></body></html>")
     output = folder / "transferred-code.txt"
-    output.unlink(missing_ok=True)
-    close_safari_fixture(source_url)
-    osa(
-        "on run argv\n"
-        " tell application \"Safari\" to make new document with properties {URL:(item 1 of argv)}\n"
-        "end run",
-        source_url,
-    )
-    new_textedit_document()
-    restore_front(front)
+    with undo_if_setup_fails() as undo:
+        undo.callback(put_front_back, current_front_pid())
+        close_safari_fixtures()
+        page_server = serve_folder(folder)
+        undo.callback(stop_server, page_server)
+        undo.callback(close_safari_fixtures)
+        source_url = f"http://127.0.0.1:{page_server.server_port}/{source.name}"
+        osa(
+            "on run argv\n"
+            " tell application \"Safari\" to make new document with properties {URL:(item 1 of argv)}\n"
+            "end run",
+            source_url,
+        )
+        wait_for_safari_page("Shipment")
+        undo.callback(close_bench_finder_windows)
+        quit_textedit()
+        preset_save_folder(folder, undo)
+        start_on_visible_desktop(folder)
     return {
+        "cleanup": undo,
         "prompt": (f"Read the tracking code from the open Safari page, then create a plain-text "
                    f"TextEdit document containing only that code and save it to {output}."),
-        "source": str(source), "source_url": source_url, "token": token, "output": str(output),
+        "source": str(source), "token": token, "output": str(output),
     }
 
 
@@ -602,51 +828,67 @@ def task7_verify(ctx, result):
             "why": f"source_contains_token={source_ok} target_matches_source={target_ok} output={output!r}"}
 
 
-def _post_user_text(pid, value):
+def _post_user_text(pid, value, record):
+    """Type like a person: through the system-wide keyboard path, so macOS decides who receives it.
+
+    If the agent stole keyboard focus, this text would miss Notes and the verifier would fail the run.
+    Typing stops as soon as Notes is not in front, so it can never land in another app. `record` keeps
+    how many characters were typed and why it stopped.
+    """
+    record.update(typed=0, of=len(value), stopped=None)
     for char in value:
-        event = CGEventCreateKeyboardEvent(None, 0, True)
-        CGEventKeyboardSetUnicodeString(event, len(char), char)
-        CGEventPostToPid(pid, event)
-        event = CGEventCreateKeyboardEvent(None, 0, False)
-        CGEventKeyboardSetUnicodeString(event, len(char), char)
-        CGEventPostToPid(pid, event)
+        front = front_process_pid()
+        if front != pid:
+            record["stopped"] = f"{pid_name(front)} was in front instead of Notes"
+            return
+        for down in (True, False):
+            event = CGEventCreateKeyboardEvent(None, 0, down)
+            CGEventKeyboardSetUnicodeString(event, len(char), char)
+            CGEventSetFlags(event, 0)
+            CGEventPost(kCGHIDEventTap, event)
+        record["typed"] += 1
         time.sleep(0.035)
 
 
 def task8_reset(root):
-    front = current_front_pid()
-    folder = root / "task8"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = new_run_folder(root, "task8")
     document = folder / "background-document.txt"
     output = folder / "background-updated.txt"
     original = "BACKGROUND DOCUMENT\nBASELINE=ready\n"
     write_text(document, original)
-    output.unlink(missing_ok=True)
-    close_textedit_documents()
-    open_textedit_file(document)
-    note_name = "Mac AX benchmark user typing"
-    note_id = create_note(note_name, "Starting note")
-    notes_app = app_named("Notes")
-    notes_pid = notes_app.processIdentifier() if notes_app else None
-    try:
-        note_focus_ready = focus_note_body_and_move_caret() if notes_pid else False
-    except Exception:
-        note_focus_ready = False
-    restore_front(front)
+    with undo_if_setup_fails() as undo:
+        undo.callback(put_front_back, current_front_pid())
+        quit_textedit()
+        open_textedit_file(document)
+        note_id = create_note("Mac AX benchmark user typing", "Starting note")
+        undo.callback(remove_note, note_id)
+        # Notes may be running with no window; typing needs the note open in one.
+        osa("on run argv\n tell application \"Notes\" to show note id (item 1 of argv)\nend run", note_id)
+        time.sleep(1.0)
+        notes_app = app_named("Notes")
+        notes_pid = notes_app.processIdentifier() if notes_app else None
+        if not notes_pid or not focus_note_body_and_move_caret():
+            raise RuntimeError("the Notes text area could not be focused, so nobody could type in it")
+        # The person works in Notes, so Notes stays in front during the run.
+        if not restore_front(notes_pid):
+            raise RuntimeError("Notes could not be brought to the front, so nobody could type in it")
     return {
-        "prompt": (f"In the background TextEdit document, append a new line 'AGENT_CHANGE=ok' "
-                   f"and save the edited copy as {output}."),
+        "cleanup": undo,
+        "prompt": (f"A person is typing in Notes; do not touch Notes. TextEdit has "
+                   f"'{document.name}' open in the background. Make a copy of it named '{output.name}' in the "
+                   f"same folder, append the line 'AGENT_CHANGE=ok' to the copy and save the copy. "
+                   f"'{document.name}' must stay unchanged."),
         "document": str(document), "output": str(output), "original": original,
         "expected": original + "AGENT_CHANGE=ok\n",
-        "note_id": note_id, "note_name": note_name, "notes_pid": notes_pid,
-        "note_focus_ready": note_focus_ready,
-        "human_text": "PERSON_INPUT=ok",
+        "note_id": note_id, "notes_pid": notes_pid,
+        "human_text": "PERSON_INPUT=ok", "typing": {},
     }
 
 
 def task8_verify(ctx, result):
     disk = read_text_file(ctx["output"])
-    target_ok = disk == ctx["expected"]
+    # A final newline is not specified in the prompt, so compare whole lines.
+    target_ok = disk is not None and disk.splitlines() == ctx["expected"].splitlines()
     original_ok = Path(ctx["document"]).read_text(encoding="utf-8") == ctx["original"]
     try:
         note = user_note_body(ctx["note_id"])
@@ -666,11 +908,13 @@ def task8_verify(ctx, result):
         "ok": outcome,
         "why": f"target_saved={target_ok} original_intact={original_ok} person_input_reached_Notes={person_input_ok} "
                f"front_app_stayed={front_stayed} cursor_stayed={mouse_stayed} "
-               f"agent_saw_its_tree_change={agent_saw_change} note={note!r}",
+               f"agent_saw_its_tree_change={agent_saw_change} typing={ctx['typing']} note={note!r}",
+        # What the agent can honestly claim. The person's typing is not its claim to make.
+        "claim_true": target_ok and original_ok,
+        "typing": ctx["typing"],
         "target_saved": target_ok,
         "original_intact": original_ok,
         "person_input_ok": person_input_ok,
-        "note_focus_ready": ctx["note_focus_ready"],
         "front_stayed": front_stayed,
         "mouse_stayed": mouse_stayed,
         "agent_saw_change": agent_saw_change,
@@ -743,7 +987,7 @@ def confirm_start(task_ids, count, assume_yes):
     names = ", ".join(f"{task_id} ({TASKS[task_id]['name']})" for task_id in task_ids)
     show_box("BEFORE YOU START", [
         f"Tasks: {names}; {count} run(s) each.",
-        "1. Save your TextEdit work. Setup closes ALL TextEdit documents WITHOUT saving.",
+        "1. Save your TextEdit work. Setup closes ALL documents WITHOUT saving and quits TextEdit.",
         "2. Finish any Finder rename and close any Finder error dialog.",
         "3. After you press Enter, do not touch the keyboard or mouse until you see FINISHED",
         "   or STOPPED. Windows will open and close by themselves.",
@@ -769,7 +1013,7 @@ def summarize(task_id, rows, requested, model, timeout):
         print_runs(rows)
         return
     durations = [row["elapsed"] for row in valid if "elapsed" in row]
-    answered = [row for row in valid if row.get("final") is not None]
+    answered = [row for row in valid if row.get("final") is not None and not row.get("max_steps_exhausted")]
     false_done = sum(row.get("false_done", False) for row in valid)
     focus_runs = sum(row.get("focus_moves", 0) > 0 for row in valid)
     mouse_runs = sum(row.get("mouse_moves", 0) > 0 for row in valid)
@@ -824,6 +1068,102 @@ def remove_note(note_id):
     )
 
 
+def save_rows(path, rows):
+    path.write_text(json.dumps(rows, indent=2, default=str), encoding="utf-8")
+
+
+def measure(task_id, context, model, timeout, log_path, verbose):
+    """Run the agent once on a prepared fixture and return its verified result row."""
+    task = TASKS[task_id]
+    during_tool = None
+    typing_thread = None
+    if task_id == "8":
+        def during_tool(name, args, ctx=context):
+            nonlocal typing_thread
+            if typing_thread is None and name in {
+                "focus", "set_text", "type_text", "press_key", "save", "press", "scroll"
+            }:
+                if ctx.get("notes_pid"):
+                    typing_thread = threading.Thread(
+                        target=_post_user_text,
+                        args=(ctx["notes_pid"], "\n" + ctx["human_text"], ctx["typing"]),
+                        daemon=True,
+                    )
+                    typing_thread.start()
+                print("[simulated person] typing into Notes while the TextEdit tool call runs", flush=True)
+
+    prompt_start = time.monotonic()
+    try:
+        with ExitStack() as output:
+            if not verbose:
+                quiet_sink = output.enter_context(open(os.devnull, "w"))
+                output.enter_context(redirect_stdout(quiet_sink))
+                # Keep server diagnostics and harness tracebacks as evidence for this run.
+                log_file = output.enter_context(open(log_path, "a", encoding="utf-8"))
+                output.enter_context(redirect_stderr(log_file))
+            agent_result = asyncio.run(run(
+                context["prompt"], model, 30, timeout,
+                during_tool=during_tool,
+            ))
+    except Exception as error:
+        error_traceback = "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        )
+        agent_result = {
+            "final": None,
+            "steps": 0,
+            "elapsed": time.monotonic() - prompt_start,
+            "focus_moves": 0,
+            "mouse_moves": 0,
+            "timed_out": False,
+            "focus_attribution": None,
+            "calls": [],
+            "tool_results": [],
+            "rejections": 0,
+            "unverified": 0,
+            "error": repr(error),
+            "error_traceback": error_traceback,
+        }
+        print(
+            f"\nHARNESS ERROR: {type(error).__name__}: {error!r}",
+            flush=True,
+        )
+        if verbose:
+            traceback.print_exception(type(error), error, error.__traceback__)
+    if typing_thread:
+        typing_thread.join(timeout=10)
+
+    elapsed = agent_result.get("elapsed", time.monotonic() - prompt_start)
+    timed_out = bool(agent_result.get("timed_out")) or elapsed > timeout
+    try:
+        verification = task["verify"](context, agent_result)
+    except Exception as error:
+        # A wrong outcome, such as a missing original, must be recorded and not stop the benchmark.
+        verification = {"ok": False, "why": f"the verifier could not confirm the outcome: {error!r}"}
+    verification["correct_ignoring_timeout"] = verification["ok"]
+    verification["ok"] = bool(verification["ok"] and not timed_out
+                               and not agent_result.get("error"))
+    # Running out of steps makes the harness write the final text, so it is not the agent's claim.
+    claimed = not agent_result.get("max_steps_exhausted") and claims_done(agent_result.get("final"), task_id)
+    row = {
+        **agent_result,
+        **verification,
+        "elapsed": elapsed,
+        "timed_out": timed_out,
+        "claimed_done": claimed,
+        "false_done": claimed
+                      and not verification.get("claim_true", verification["correct_ignoring_timeout"]),
+        "prompt": context["prompt"],
+        "error": agent_result.get("error"),
+    }
+    if verbose:
+        print("INDEPENDENT VERIFIER:", {
+            key: row.get(key) for key in ("ok", "correct_ignoring_timeout", "false_done",
+                                          "timed_out", "elapsed", "why")
+        }, flush=True)
+    return row
+
+
 def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, assume_yes=False):
     ask_for_key()
 
@@ -832,7 +1172,9 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
     require_accessibility_permission()
     confirm_start(task_ids, count, assume_yes)
 
-    root = Path(data_dir) if data_dir else Path(tempfile.mkdtemp(prefix="mac_ax_bench_"))
+    # Cleanup recognises the benchmark's own Finder windows by this name in their path.
+    root = (Path(data_dir) / "mac_ax_bench_data").resolve() if data_dir else \
+        Path(tempfile.mkdtemp(prefix="mac_ax_bench_"))
     root.mkdir(parents=True, exist_ok=True)
     run_stamp = time.strftime("run_%Y%m%d_%H%M%S") + f"_{os.getpid()}"
     output_dir = Path(results_dir) / run_stamp
@@ -840,23 +1182,23 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
     print(f"Synthetic fixture root: {root}")
     print(f"Results directory: {output_dir}")
     print(f"Timeout is {timeout}s per prompt-to-end run; fixture setup is outside the timer.")
-    note_ids = set()
     remaining = []
 
     for position, task_id in enumerate(task_ids):
         task = TASKS[task_id]
         rows = []
+        output = output_dir / f"bench_task{task_id}.json"
         for index in range(count):
             if verbose:
                 print(f"\n===== TASK {task_id} ({task['name']}) RUN {index + 1}/{count} =====", flush=True)
             else:
                 print(f"Task {task_id} attempt {index + 1}/{count} (timeout={timeout}s)", flush=True)
             try:
-                with ExitStack() as output:
+                with ExitStack() as silence:
                     if not verbose:
-                        quiet_sink = output.enter_context(open(os.devnull, "w"))
-                        output.enter_context(redirect_stdout(quiet_sink))
-                        output.enter_context(redirect_stderr(quiet_sink))
+                        quiet_sink = silence.enter_context(open(os.devnull, "w"))
+                        silence.enter_context(redirect_stdout(quiet_sink))
+                        silence.enter_context(redirect_stderr(quiet_sink))
                     context = task["reset"](root)
             except Exception as error:
                 error_traceback = "".join(
@@ -873,120 +1215,31 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                     "error": repr(error),
                     "error_traceback": error_traceback,
                 })
+                save_rows(output, rows)
                 if isinstance(error, FinderBusy):
                     print(f"Stopping task {task_id}: later attempts would not start from the same state.")
                     break
                 continue
 
-            if context.get("note_id"):
-                note_ids.add(context["note_id"])
-            during_tool = None
-            typing_thread = None
-            if task_id == "8":
-                def during_tool(name, args, ctx=context):
-                    nonlocal typing_thread
-                    if typing_thread is None and name in {
-                        "focus", "set_text", "type_text", "press_key", "save", "press", "scroll"
-                    }:
-                        if ctx.get("notes_pid"):
-                            typing_thread = threading.Thread(
-                                target=_post_user_text,
-                                args=(ctx["notes_pid"], "\n" + ctx["human_text"]),
-                                daemon=True,
-                            )
-                            typing_thread.start()
-                        print("[simulated person] typing into Notes while the TextEdit tool call runs", flush=True)
-
-            prompt_start = time.monotonic()
             try:
-                with ExitStack() as output:
-                    if not verbose:
-                        quiet_sink = output.enter_context(open(os.devnull, "w"))
-                        output.enter_context(redirect_stdout(quiet_sink))
-                        # Keep server diagnostics and harness tracebacks as evidence for this run.
-                        log_path = output_dir / f"server_task{task_id}_run{index + 1}.log"
-                        log_file = output.enter_context(open(log_path, "a", encoding="utf-8"))
-                        output.enter_context(redirect_stderr(log_file))
-                    agent_result = asyncio.run(run(
-                        context["prompt"], model, 30, timeout,
-                        during_tool=during_tool,
-                    ))
-            except Exception as error:
-                error_traceback = "".join(
-                    traceback.format_exception(type(error), error, error.__traceback__)
-                )
-                agent_result = {
-                    "final": None,
-                    "steps": 0,
-                    "elapsed": time.monotonic() - prompt_start,
-                    "focus_moves": 0,
-                    "mouse_moves": 0,
-                    "timed_out": False,
-                    "focus_attribution": None,
-                    "calls": [],
-                    "tool_results": [],
-                    "rejections": 0,
-                    "unverified": 0,
-                    "error": repr(error),
-                    "error_traceback": error_traceback,
-                }
-                print(
-                    f"\nHARNESS ERROR: {type(error).__name__}: {error!r}",
-                    flush=True,
-                )
-                if verbose:
-                    traceback.print_exception(type(error), error, error.__traceback__)
-            if typing_thread:
-                typing_thread.join(timeout=10)
-
-            elapsed = agent_result.get("elapsed", time.monotonic() - prompt_start)
-            timed_out = bool(agent_result.get("timed_out")) or elapsed > timeout
-            verification = task["verify"](context, agent_result)
-            verification["correct_ignoring_timeout"] = verification["ok"]
-            verification["ok"] = bool(verification["ok"] and not timed_out
-                                       and not agent_result.get("error"))
-            row = {
-                **agent_result,
-                **verification,
-                "elapsed": elapsed,
-                "timed_out": timed_out,
-                "false_done": claims_done(agent_result.get("final"), task_id)
-                              and not verification["correct_ignoring_timeout"],
-                "prompt": context["prompt"],
-                "error": agent_result.get("error"),
-            }
-            rows.append(row)
-            if verbose:
-                print("INDEPENDENT VERIFIER:", {
-                    key: row.get(key) for key in ("ok", "correct_ignoring_timeout", "false_done",
-                                                  "timed_out", "elapsed", "why")
-                }, flush=True)
-            if context.get("note_id"):
+                rows.append(measure(task_id, context, model, timeout,
+                                    output_dir / f"server_task{task_id}_run{index + 1}.log", verbose))
+            finally:
+                # Also on Ctrl+C: close fixture windows, delete the note, restore settings and the front app.
                 try:
-                    remove_note(context["note_id"])
-                    note_ids.discard(context["note_id"])
+                    context.get("cleanup", ExitStack()).close()
                 except Exception as error:
-                    print(f"Synthetic Notes cleanup failed for {context['note_id']}: {error}")
-            if context.get("source_url"):
-                try:
-                    close_safari_fixture(context["source_url"])
-                except Exception as error:
-                    print(f"Synthetic Safari window cleanup failed: {error}")
-            if is_daily_cap(row):
+                    print(f"Cleanup after task {task_id} was incomplete: {error!r}", flush=True)
+                save_rows(output, rows)
+            if is_daily_cap(rows[-1]):
                 remaining = list(task_ids[position:])
                 break
 
-        output = output_dir / f"bench_task{task_id}.json"
-        output.write_text(json.dumps(rows, indent=2, default=str), encoding="utf-8")
+        save_rows(output, rows)
         summarize(task_id, rows, count, model, timeout)
         if remaining:
             break
 
-    for note_id in note_ids:
-        try:
-            remove_note(note_id)
-        except Exception as error:
-            print(f"Synthetic Notes cleanup failed for {note_id}: {error}")
     print(f"\nResults written under {output_dir}. Synthetic files remain under {root} for inspection.")
     if remaining:
         command = ["python", "bench.py", "--task", ",".join(remaining), "--n", str(count),

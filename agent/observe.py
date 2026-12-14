@@ -226,6 +226,8 @@ class Node:
     identifier: str | None = None
     selected: bool | None = None
     outside_window: bool = False
+    # For a list showing only part of its rows: (first, last, total, selected rows out of view), from 1.
+    rows: tuple | None = None
     value_element: object | None = field(default=None, repr=False, compare=False)
 
 
@@ -244,6 +246,42 @@ class Snapshot:
     unreadable_fields: dict[int, set[str]] = field(default_factory=dict)
     # Keep logs and model output bounded without equating fields that share a prefix.
     text_digests: dict[tuple[int, str], str] = field(default_factory=dict, repr=False)
+
+
+_LIST_ROLES = {"AXOutline", "AXTable"}
+
+
+def _rows_in_view(element, role, children):
+    """(children without the rows scrolled out of view, Node.rows), or (children, None) when not a partial list.
+
+    A long list would use up the whole node limit, and rows past it would never be shown. Anything
+    unexpected leaves the list complete, so no row is ever dropped without being counted in Node.rows.
+    """
+    if role not in _LIST_ROLES:
+        return children, None
+    rows = _try_read_attr(element, "AXRows")
+    visible = _try_read_attr(element, "AXVisibleRows")
+    if not rows or not visible or len(visible) >= len(rows):
+        return children, None
+    first = next((i for i, row in enumerate(rows) if same_ax_element(row, visible[0])), None)
+    if first is None:
+        return children, None
+    last = first + len(visible) - 1
+    if last >= len(rows) or not all(same_ax_element(a, b) for a, b in zip(rows[first:], visible)):
+        return children, None
+    kept, seen = [], 0
+    for child in children:
+        if seen < len(rows) and same_ax_element(child, rows[seen]):
+            if first <= seen <= last:
+                kept.append(child)
+            seen += 1
+        else:
+            kept.append(child)
+    if seen != len(rows):
+        return children, None
+    selected = _try_read_attr(element, "AXSelectedRows") or ()
+    hidden_selected = sum(1 for row in selected if not any(same_ax_element(row, shown) for shown in visible))
+    return kept, (first + 1, last + 1, len(rows), hidden_selected)
 
 
 def _walk(element, depth, snap, counter, parent_id=None):
@@ -292,6 +330,7 @@ def _walk(element, depth, snap, counter, parent_id=None):
     children = read(kAXChildrenAttribute)
     if children is UNREADABLE or not children:
         return
+    children, node.rows = _rows_in_view(element, role, children)
     for child in children:
         _walk(child, depth + 1, snap, counter, node_id)
 
@@ -468,9 +507,15 @@ def _window_identity(pid, window, candidates=None, *, selected_source=None,
     quartz = {}
     evidence.update(ax_geometry=ax_bounds, selected_title=_short(title), quartz=quartz)
     try:
-        from agent.windows import match_window_server
+        from agent.windows import exact_window_id, match_window_server
         matched = match_window_server(pid, title=title, geometry=geometry,
                                       require_unique_title=require_unique_title, evidence=quartz)
+        # The element's own id beats a match by title and bounds, which can be ambiguous.
+        exact, problem = exact_window_id(pid, window)
+        if exact is not None:
+            evidence["outcome"] = "exact_window_id"
+            return f"CGWindow:{exact}"
+        evidence["exact_window_id_problem"] = problem
         if matched is not None and matched.get("id") is not None:
             evidence["outcome"] = "cg_verified"
             return f"CGWindow:{matched['id']}"
@@ -654,6 +699,11 @@ def render(snap):
             parts.append("(focused)")
         if node.selected is True:
             parts.append("(selected)")
+        if node.rows:
+            first, last, total, hidden_selected = node.rows
+            parts.append(f"(rows {first}-{last} of {total} in view; use scroll to see the others)")
+            if hidden_selected:
+                parts.append(f"(WARNING: {hidden_selected} selected row(s) out of view)")
         if node.outside_window:
             parts.append("(outside window: the app's focused text editor)")
         lines.append(" ".join(parts))

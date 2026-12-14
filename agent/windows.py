@@ -1,10 +1,14 @@
+import ctypes
+
+import objc
 from Quartz import (
     CGWindowListCopyWindowInfo,
     kCGWindowListOptionAll,
     kCGNullWindowID,
 )
-from ApplicationServices import AXUIElementCreateApplication
+from ApplicationServices import AXUIElementCreateApplication, AXUIElementRef
 
+from agent.focus import APP_SERVICES
 from agent.observe import (
     _pick_window,
     NoWindow,
@@ -49,6 +53,39 @@ def server_windows(pid, *, evidence=None):
     if evidence is not None:
         evidence["pid_window_count"] = len(out)
     return out
+
+
+def exact_window_id(pid, window):
+    """(WindowServer id, None) for exactly this AX window, or (None, problem).
+
+    TextEdit leaves invisible windows with identical bounds behind, and an open sheet adds more, so
+    matching by bounds is often ambiguous. The PRIVATE _AXUIElementGetWindow maps the element itself.
+    """
+    if not isinstance(window, AXUIElementRef):
+        return None, "not an accessibility element"
+    try:
+        get_window = ctypes.CDLL(APP_SERVICES)._AXUIElementGetWindow
+    except (OSError, AttributeError) as exc:
+        return None, f"the private window id API is unavailable: {exc}"
+    get_window.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    get_window.restype = ctypes.c_int32
+    number = ctypes.c_uint32()
+    status = get_window(objc.pyobjc_id(window), ctypes.byref(number))
+    if status != 0 or number.value == 0:
+        return None, f"the window has no WindowServer id (status {status})"
+    if not any(item["id"] == number.value for item in server_windows(pid)):
+        return None, "the window id does not belong to the target app"
+    return number.value, None
+
+
+def on_visible_desktop(pid, window):
+    """True when the window is on the desktop the person is looking at. It may be covered by others.
+
+    A window behind a full-screen app, or on another desktop, is not.
+    """
+    number, _problem = exact_window_id(pid, window)
+    return number is not None and any(
+        item["id"] == number and item["onscreen"] for item in server_windows(pid))
 
 
 def _record_window(evidence, group, window, title, reason):

@@ -14,7 +14,7 @@ from typing import Any, Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from agent.focus import FocusMonitor, classify
+from agent.focus import FocusMonitor, classify, count_front_changes
 from openrouter_adapter import DEFAULT_MODEL, run_openrouter_mcp_loop
 
 SYSTEM = (
@@ -28,13 +28,16 @@ SYSTEM = (
     "named accessibility element. Keyboard shortcuts are posted to the app process. "
     "For press_key, modifiers are a string joined with '+', such as 'cmd+shift'; never write "
     "'cmd shift'. Do not repeat a shortcut after delivered-unverified; inspect the current tree "
-    "and stop if its effect is still unclear. "
+    "and stop if its effect is still unclear. While a popover or sheet is open, work only inside it: "
+    "use confirm(id) to commit its text field and dismiss(id) to close an AXPopover. "
     "After each action, inspect the tree diff. delivered means only that an event was accepted. "
     "An action result advances the snapshot but does not include all new element ids; call observe "
     "before your next action. "
     "Never retry a write before observing whether the first attempt landed. "
     "Do not claim completion unless the final action is verified; if saving is unverified, say so. "
     "If the task only asks you to read, answer from the observation without changing anything. "
+    "End your final answer with a line 'STATUS: DONE' only if the whole task is finished and confirmed, "
+    "else 'STATUS: NOT DONE'. Leave that line out when the task asks for an exact reply. "
     "Use exactly one tool call per response so that every later action uses the latest returned state."
 )
 
@@ -61,7 +64,7 @@ def _print_exception_tree(error: BaseException) -> None:
 async def run(
     task: str,
     model: str = DEFAULT_MODEL,
-    max_steps: int = 25,
+    max_steps: int = 60,
     timeout: int = 180,
     during_tool=None,
 ) -> dict[str, Any]:
@@ -202,7 +205,7 @@ async def run(
     elapsed = time.monotonic() - t0
     steps = max(steps, len(calls_made))  # a timeout/error skips the adapter's count
     focus_attribution = classify(focus_report, phases, addressed_names, focus_t0)
-    focus_moves = len(focus_report.get("front_events", []))
+    focus_moves = count_front_changes(focus_report)
 
     print(
         f"steps={steps} elapsed={elapsed:.1f}s "
@@ -250,7 +253,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("task")
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--max-steps", type=int, default=25)
+    parser.add_argument("--max-steps", type=int, default=60)
     parser.add_argument("--timeout", type=int, default=180)
     args = parser.parse_args()
     asyncio.run(run(args.task, args.model, args.max_steps, args.timeout))

@@ -1,0 +1,159 @@
+"""Exercise the benchmark's scoring and cleanup without opening apps. Needs macOS to import bench."""
+
+import json
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import bench
+from agent import focus
+
+
+def agent_result(final="Saved the copy."):
+    return {"final": final, "elapsed": 1.0, "focus_moves": 0, "mouse_moves": 0, "tool_results": []}
+
+
+class BenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(redirect_stderr(StringIO()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def run_main(self, verify, agent, count=2):
+        """Run the real main loop on a fake task 1. Returns the saved rows and the cleanup mock."""
+        cleaned = Mock()
+
+        def reset(_root):
+            cleanup = ExitStack()
+            cleanup.callback(cleaned)
+            return {"prompt": "p", "cleanup": cleanup}
+
+        with patch.dict(bench.TASKS, {"1": {"name": "fake", "reset": reset, "verify": verify}}), \
+                patch.object(bench, "ask_for_key"), patch.object(bench, "require_accessibility_permission"), \
+                patch.object(bench, "run", agent):
+            try:
+                bench.main(["1"], count, "fake", 5, str(self.folder / "data"), str(self.folder / "out"), False, True)
+            except KeyboardInterrupt:
+                pass
+        return json.loads(next(self.folder.glob("out/*/bench_task1.json")).read_text()), cleaned
+
+    def test_a_verifier_error_is_a_recorded_failure_and_the_next_run_still_happens(self):
+        async def agent(*_args, **_kwargs):
+            return agent_result()
+
+        rows, cleaned = self.run_main(Mock(side_effect=FileNotFoundError("original")), agent)
+        self.assertEqual([row["ok"] for row in rows], [False, False])
+        self.assertTrue(all(row["false_done"] and "FileNotFoundError" in row["why"] for row in rows))
+        self.assertEqual(cleaned.call_count, 2)
+
+    def test_ctrl_c_still_cleans_up_and_keeps_earlier_rows(self):
+        async def agent(*_args, **_kwargs):
+            agent.calls += 1
+            if agent.calls == 2:
+                raise KeyboardInterrupt
+            return agent_result()
+
+        agent.calls = 0
+        rows, cleaned = self.run_main(lambda ctx, result: {"ok": True, "why": ""}, agent, count=3)
+        self.assertEqual([row["ok"] for row in rows], [True])
+        self.assertEqual(cleaned.call_count, 2)
+
+    def test_a_true_claim_is_not_a_false_done_when_only_the_simulated_typing_failed(self):
+        async def agent(*_args, **_kwargs):
+            return agent_result()
+
+        for claim_true, false_done in ((True, False), (False, True)):
+            with self.subTest(claim_true=claim_true):
+                self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                rows, _ = self.run_main(
+                    lambda ctx, result, c=claim_true: {"ok": False, "why": "", "claim_true": c}, agent, count=1)
+                self.assertEqual((rows[0]["ok"], rows[0]["false_done"]), (False, false_done))
+
+    def test_a_failed_setup_undoes_what_it_already_did(self):
+        with patch.object(bench, "current_front_pid", return_value=7), \
+                patch.object(bench, "restore_front", return_value=True) as restore, patch.object(bench, "osa"), \
+                patch.object(bench, "serve_folder"), patch.object(bench, "stop_server") as stop, \
+                patch.object(bench, "wait_for_safari_page"), patch.object(bench, "close_safari_fixtures") as close, \
+                patch.object(bench, "quit_textedit", side_effect=RuntimeError("TextEdit is busy")), \
+                patch.object(bench, "close_bench_finder_windows"):
+            with self.assertRaisesRegex(RuntimeError, "TextEdit is busy"):
+                bench.task7_reset(self.folder)
+        stop.assert_called_once()
+        restore.assert_called_once_with(7)
+        self.assertEqual(close.call_count, 2)
+
+    def test_a_failing_undo_step_does_not_hide_the_setup_error(self):
+        with self.assertRaises(bench.FinderBusy):
+            with bench.undo_if_setup_fails() as undo:
+                undo.callback(Mock(side_effect=RuntimeError("front app")))
+                raise bench.FinderBusy("busy")
+
+    def test_a_setup_failure_is_saved_before_the_next_attempt(self):
+        with patch.dict(bench.TASKS, {"1": {"name": "fake", "verify": None, "reset": Mock(
+                side_effect=[RuntimeError("no window"), KeyboardInterrupt])}}), \
+                patch.object(bench, "ask_for_key"), patch.object(bench, "require_accessibility_permission"):
+            with self.assertRaises(KeyboardInterrupt):
+                bench.main(["1"], 2, "fake", 5, str(self.folder / "data"), str(self.folder / "out"), False, True)
+        rows = json.loads(next(self.folder.glob("out/*/bench_task1.json")).read_text())
+        self.assertEqual([row["setup_failed"] for row in rows], [True])
+
+    def test_claims_are_read_from_the_status_line_or_sentence_by_sentence(self):
+        for text, task, claim in (
+                ("Saved the copy as background-updated.txt. The original did not change.", "8", True),
+                ("I chose Cancel and the saved file did not change. Task completed.", "6", True),
+                ("The document has not been saved.", "3", False),
+                ("The task is blocked: window identity is unavailable.", "7", False),
+                ("Saved it, I think.\nSTATUS: NOT DONE", "3", False),
+                ("The file holds the code.\n**STATUS: DONE**", "7", True),
+                ("43827", "1", True), ("I could not read it.", "1", False), (None, "3", False)):
+            with self.subTest(text=text):
+                self.assertEqual(bench.claims_done(text, task), claim)
+
+    def test_running_out_of_steps_is_not_a_claim(self):
+        async def agent(*_args, **_kwargs):
+            return {**agent_result("Saved."), "max_steps_exhausted": True}
+
+        rows, _ = self.run_main(lambda ctx, result: {"ok": False, "why": ""}, agent, count=1)
+        self.assertFalse(rows[0]["false_done"])
+
+    def test_doing_nothing_does_not_pass_the_close_dialog_task(self):
+        path = self.folder / "d.txt"
+        path.write_text("disk")
+        for opened, still_open, ok in ((False, False, False), (True, True, False), (True, False, True)):
+            context = {"path": str(path), "disk_text": "disk", "unsaved_text": "edit\n",
+                       "dialog": Mock(opened=opened, open_now=still_open)}
+            with patch.object(bench, "textedit_document_text", return_value="edit"):
+                self.assertEqual(bench.task6_verify(context, {})["ok"], ok)
+
+    def test_the_simulated_person_never_types_into_a_personal_note(self):
+        note = lambda value: Mock(id=value, role="AXTextArea", value=value)
+        for values, ready in ((["my own note"], False), (["Starting note", "my own note"], True)):
+            nodes = [note(value) for value in values]
+            with self.subTest(values=values), patch.object(bench, "app_named"), patch.object(bench, "act") as act, \
+                    patch.object(bench.time, "sleep"), \
+                    patch.object(bench, "observe_window", return_value=Mock(nodes=nodes, handles={v: v for v in values})):
+                self.assertEqual(bench.focus_note_body_and_move_caret(), ready)
+                self.assertEqual([c.args[0] for c in act.focus.call_args_list], ["Starting note"] if ready else [])
+
+    def test_one_switch_counts_once_and_each_signal_has_its_own_baseline(self):
+        def event(signal, old, new):
+            return {"t": 1.0, "signal": signal, "from_name": old, "to_name": new}
+
+        there_and_back = [event(s, a, b) for a, b in (("Notes", "TextEdit"), ("TextEdit", "Notes"))
+                          for s in ("active app", "topmost window")]
+        self.assertEqual(focus.count_front_changes({"front_events": there_and_back}), 2)
+        self.assertEqual(focus.count_front_changes({"front_events": there_and_back[1:2]}), 1)
+        self.assertEqual(focus.count_front_changes({"front_events": []}), 0)
+
+        report = {"baseline_name": "Notes", "baseline_top_name": "TextEdit", "mouse_events": [], "mouse_moves": 0,
+                  "focus_moved": True, "front_events": [event("topmost window", "TextEdit", "Preview"),
+                                                        event("topmost window", "Preview", "TextEdit")]}
+        split = focus.classify(report, [], {"TextEdit"}, 0.0)
+        self.assertEqual((len(split["front_to_target"]), len(split["front_restored"])), (0, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

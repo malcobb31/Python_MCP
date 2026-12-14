@@ -96,16 +96,16 @@ M0 env/hello DONE. M1 observation DONE. M2 action pipeline and tree diffs implem
 process/window checks, and safe rejection implemented. M4 process-targeted input and continuous
 front-app/mouse sampling implemented. M5 MCP server implemented with the official `mcp` SDK. M6
 live harness implemented. M7 all eight benchmark scenarios, resets, independent verifiers, and
-statistics implemented. M8 README, design note, and results report written. The current revision has
-passes for tasks 1 and 2 only; task 8 fails and tasks 3-7 have no completed run. A full eight-task benchmark run is still needed (see `RESULTS.md`).
+statistics implemented. M8 README, design note, and results report written. With a fixed script instead
+of a model all eight tasks pass 3/3; no model has run the current code. A full eight-task model benchmark is still needed (see `RESULTS.md`).
 
 ## Current state (UPDATE THIS after each milestone)
 - Implemented: observation, role/label fingerprints, strong/weak target checks, snapshot-scoped
   ids, pre-action full-tree comparison, process launch token, matched WindowServer identity,
   post-action tree diffs, focus/type/key/click/scroll/save tools, and MCP `windows`/`observe` tools.
 - Focus: the harness samples front-app and mouse changes throughout each run and prints events live.
-  Task 8 uses a synthetic Notes text driver during a TextEdit action; it does not simulate a live
-  human participant.
+  Task 8 types into Notes through the system keyboard path during a TextEdit action; it is a script, not a
+  live human participant.
 - Benchmark: tasks 1-8 have deterministic fixture/reset and independent-verifier code. The
   harness calls models through OpenRouter (`openrouter_adapter.py`); `bench.py` exits before opening
   apps when `OPENROUTER_API_KEY` is missing. Existing root JSON artifacts cover only earlier task 1 and task 3 prototypes; see `RESULTS.md`.
@@ -115,24 +115,40 @@ passes for tasks 1 and 2 only; task 8 fails and tasks 3-7 have no completed run.
 - Finder reset (tasks 2 and 4): old benchmark windows are closed before fixtures are touched, with
   Escape sent to Finder if it refuses; if it stays busy, the remaining attempts of that task are
   skipped. Tested with stubs only, not yet against a live stuck Finder.
-- Task 5: setup opens TextEdit in the background again and restores the front app, as in the other
-  tasks. Its Cmd+Shift+S step cannot work until the agent handles background menus (see task 8).
 - `bench.py` shows on-screen instructions (key, checklist, FINISHED/STOPPED) and stops at the daily
   free-request cap with a resume command. Runs ended by a 429 are left out of pass rates, but those
   where the agent had already acted are counted as `cut_off_after_acting` with their verifier result.
-- Task 8 live run (2026-12-14 16:07) failed. Probes on 2026-12-14 found why:
-  - With TextEdit in the background its Save, Save As and Duplicate menu items are disabled, so their
-    shortcuts do nothing. Posting an NSEvent type 13 (AppKitDefined), subtype 1, to the TextEdit pid
-    enabled them, and Cmd+Shift+S then opened the Duplicate popover; the front app did not change.
-    Subtype 2 disabled them again. Not yet in the agent. A complete background save is UNPROVEN.
-  - TextEdit autosaves in place: a background edit reached the original file after 31 s with no save.
-    The task 8 original changed on disk 14 s BEFORE the agent's Cmd+S, so autosave explains it.
-  - TextEdit deadlocked in a probe that duplicated, renamed, then set AXValue (main thread stuck in
-    NSDocument _checkAutosaving...). HYPOTHESIS: the edit ran before the rename had finished.
-  - The simulated typing needs an open Notes window; Notes was running with none. Fix not yet tested.
-- Open questions: WindowServer-to-AX bounds matching is a conservative hypothesis and needs runs
-  with Accessibility and WindowServer permissions on the target Mac. Live task 2
-  runs recorded no front-app or cursor changes; the other tasks are unvalidated on this revision. The EVALUATION.md grading criteria were not provided.
+- Background shortcuts (`agent/synthetic_focus.py`, `act.prepare_shortcut`): a background app's Save, Save As
+  and Duplicate items are disabled, so their shortcuts do nothing. Private SkyLight `SLPSPostEventRecordTo`
+  (focus record plus key-window record, as yabai does) enables them without changing the front app. The
+  shortcut is refused unless its menu item is enabled AND AXFocusedWindow is the observed window.
+  The focus record alone: 0/8. REJECTED: NSEvent type 13 subtype 1 via CGEventPostToPid, 1/5 then 0/12 fresh
+  launches; at the wrong time it left Save disabled even with TextEdit in front, until relaunch.
+- Window identity: private `_AXUIElementGetWindow` gives the exact WindowServer id. Title and bounds matching is only
+  the fallback; it is ambiguous when TextEdit has leftover invisible windows or an open sheet.
+- "Front app" has two signals, both monitored: the active process (GetFrontProcess) and the owner of the topmost
+  window. They differ when the active app has no open window; using window order alone was a bug.
+- Save sheet of a never-saved document: its Save button works in the background only while TextEdit's window is on the
+  visible desktop (5/5, even fully covered; 0/6 behind a full-screen app). `save` refuses the hidden case. The folder:
+  the sheet starts in the last-used one (tasks 3 and 7 preset it in setup) and "Where" offers parents and
+  recent places. REJECTED: Go to Folder (Cmd+Shift+G), because it puts TextEdit in front for about 4 s.
+- TextEdit facts: it autosaves in place (a background edit reached the file after 31 s with no save), and it autosaves
+  a never-saved document as a hidden iCloud draft, so a matching file is no proof while a sheet is open.
+  Duplicate shows its rename popover about 2 s after the window. AXConfirm on the name, then AXCancel on the AXPopover,
+  finish it; Return and Escape do not. Editing while that popover was open once deadlocked TextEdit, so
+  the pipeline refuses any target outside an open popover or sheet.
+- AXWindows is empty while the window is on another Space than a full-screen front app. Likely cause of the
+  quirk in hard rule 9.
+- Safari asks for confirmation before loading a file:// page, so task 7 serves its page from 127.0.0.1.
+- Task setups that change the Mac register undo steps in `context["cleanup"]` (an ExitStack); they run on every exit path.
+- Tasks 3 and 7 must put Finder in front BEFORE launching TextEdit. Launched from behind a full-screen app, TextEdit
+  can open on another desktop (4 of 7 setups failed; 0 of 12 after the change).
+- Long lists: `observe._rows_in_view` keeps only AXVisibleRows and records `Node.rows` (first, last, total, hidden
+  selected). It is compared before acting, so a list scrolled since the last look is a changed window. If the rows do
+  not add up, the whole list is shown. REJECTED: scroll-wheel events via CGEventPostToPid, 0/4 on a background
+  Finder window; `scroll` sets the AXVerticalScrollBar value instead.
+- Open questions: no model has run the current code. One unexplained front-app change in task 2 (see `RESULTS.md`).
+  The EVALUATION.md grading criteria were not provided.
 
 ## Definition of done for any change
 Imports clean, demo script for that step runs, no duplicate definitions, rules above intact,

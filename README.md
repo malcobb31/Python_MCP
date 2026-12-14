@@ -42,7 +42,7 @@ The terminal shows each tool call and its result as the model works. Options:
 | --- | --- | --- |
 | `--model` | `OPENROUTER_MODEL`, else `openrouter/free` | Model that supports tool calling |
 | `--timeout` | 180 | Seconds for the whole task |
-| `--max-steps` | 25 | Step limit for the model loop |
+| `--max-steps` | 60 | Tool-call limit for the model loop (task 4 needs about 40) |
 
 ## Use the server from another MCP host
 
@@ -67,25 +67,29 @@ The terminal shows each tool call and its result as the model works. Options:
 | `focus(element_id)` | Give an element accessibility focus |
 | `type_text(element_id, text)` | Type into a focused element |
 | `press_key(element_id, key, modifiers?)` | Send a key, e.g. `key="s"`, `modifiers="cmd+shift"` |
-| `scroll(element_id, dy)` | Scroll by lines (positive is up) |
-| `save(element_id)` | Save with Cmd+S |
+| `scroll(element_id, dy)` | Scroll a list or text by lines (positive is up); a long list shows only the rows in view |
+| `confirm(element_id)` | Commit a text field, e.g. the name in TextEdit's rename popover |
+| `dismiss(element_id)` | Close an open popover |
+| `save(element_id)` | Save with Cmd+S and compare the file on disk with the window's text |
 
 Element IDs belong to one snapshot. If the window changed since the model last looked, the server
-sends nothing, says `REJECTED` and returns the current tree. A `delivered-unverified` result means
+sends nothing, says `REJECTED` and returns the current tree. It also refuses any action outside an open
+popover or sheet, and any shortcut whose menu command is disabled. A `delivered-unverified` result means
 the input was sent but its effect was not confirmed, so observe again before going on.
 
 ## Run the benchmark
 
 The benchmark creates synthetic files in a temporary folder and drives Finder, TextEdit, Safari
-and Notes. Close your own TextEdit documents first: **setup closes all of them without saving.**
+and Notes. Close your own TextEdit documents first: **setup closes all of them without saving and
+quits TextEdit before each attempt.**
 Leave the keyboard and mouse alone while it runs, because your input counts as focus or cursor
 movement.
 
 ```sh
-python bench.py --task all --n 3 --timeout 120 --model "openrouter/free"
+python bench.py --task all --n 3 --timeout 240 --model "openrouter/free"
 ```
 
-This runs 8 tasks three times each (24 runs). Use `--task 2` for one task or
+This runs 8 tasks three times each (24 runs). Task 4 spends about 60 seconds in tool calls alone. Use `--task 2` for one task or
 `--task 3,5,6` for several. The screen tells you what to do before it starts and when it has finished;
 `--yes` skips the wait for Enter.
 
@@ -107,7 +111,9 @@ p50/p95 time with N. With N=3, p95 is the slowest run.
 
 Setup may bring apps to the front, then puts back the app that was in front before. Focus is
 measured only after setup finishes. Start the benchmark from a terminal, not from one of the apps
-it drives. Task 8 uses a script to type into Notes, not a live person.
+it drives. Task 8 uses a script to type into Notes, not a live person. Tasks 3 and 7 start with a Finder
+window in front and with TextEdit's Save sheet already set to the output folder; your own last-used
+folder is put back afterwards.
 
 Results go to a new `benchmark_results/run_<time>_<pid>/` folder: one JSON file per task and one
 server log per run. `--verbose` prints the logs in the terminal instead. `--data-dir` chooses where
@@ -115,18 +121,25 @@ the synthetic files are kept.
 
 ## Known limits
 
-- **Saving to a new file does not work yet while TextEdit is in the background**, because macOS disables
-  its Save and Duplicate commands there. See [RESULTS.md](RESULTS.md).
+- **A new, never-saved document can be saved in the background only while its window is on the desktop
+  you are looking at** (it may be covered). Behind a full-screen app, macOS keeps the Save button
+  disabled, so the server refuses. Saving an existing file, or a copy of one, works in both cases.
+- The agent cannot go to any folder in a Save sheet. It can use the folder shown, or pick one from the
+  "Where" menu. "Go to Folder" would bring TextEdit to the front.
+- Shortcuts in background apps rely on two private macOS calls, so a macOS update can break them. The
+  server then refuses the shortcut. See [DESIGN.md](DESIGN.md).
 - Free models can be rate-limited (HTTP 429). Those runs are left out of the pass rate and listed
   separately. At the daily cap the benchmark stops and prints the command to continue.
 - If Finder stays busy during setup, the remaining runs of that task are skipped. Dismiss any
   Finder dialog, close the benchmark folders and run again.
-- The tree is limited to 400 elements and depth 12, and long values are shortened.
+- The tree is limited to 400 elements and depth 12, and long values are shortened. Long lists show only
+  the rows in view, so finding an item can take several scrolls.
+- Copying and cutting use your real clipboard, so task 4 replaces what is on it.
 
 ## Tests
 
 ```sh
-PYTHONPATH=. python -m unittest tests/test_snapshot_stability.py
+PYTHONPATH=. python -m unittest tests/test_snapshot_stability.py tests/test_background_actions.py tests/test_benchmark.py tests/test_long_lists.py
 ```
 
 ## Design and results

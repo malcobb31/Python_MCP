@@ -1,4 +1,7 @@
+import time
+
 from ApplicationServices import (
+    AXUIElementCreateApplication,
     AXUIElementPerformAction,
     AXUIElementSetAttributeValue,
     kAXPressAction,
@@ -12,10 +15,6 @@ from Quartz import (
     CGEventKeyboardSetUnicodeString,
     CGEventPostToPid,
     CGEventSetFlags,
-    CGEventCreateScrollWheelEvent,
-    CGEventSetLocation,
-    CGPointMake,
-    kCGScrollEventUnitLine,
     kCGEventFlagMaskCommand,
     kCGEventFlagMaskShift,
     kCGEventFlagMaskAlternate,
@@ -23,7 +22,11 @@ from Quartz import (
 )
 
 from agent.log import info, error
-from agent.observe import ax_geometry, read_attr
+from agent.menu import shortcut_items, wait_until_enabled
+from agent.observe import (
+    AXFailure, AXUnavailable, ElementGone, ax_geometry, read_attr, same_ax_element,
+)
+from agent.synthetic_focus import focus_window
 
 KEYCODES = {
     "return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53,
@@ -85,6 +88,16 @@ def press(handle, node_id):
     ok = err == kAXErrorSuccess
     (info if ok else error)(
         "press", "AXPress " + ("accepted" if ok else "rejected"), id=node_id, err=err
+    )
+    return ok
+
+
+def perform(handle, node_id, action):
+    """Perform a named accessibility action, such as AXConfirm or AXCancel."""
+    err = AXUIElementPerformAction(handle, action)
+    ok = err == kAXErrorSuccess
+    (info if ok else error)(
+        "perform", f"{action} " + ("accepted" if ok else "rejected"), id=node_id, err=err
     )
     return ok
 
@@ -181,24 +194,106 @@ def press_key(pid, key, mods=()):
     return True
 
 
-def scroll(pid, dy, handle):
-    """Scroll at the center of the target element using decoded AX bounds."""
-    bounds = ax_geometry(handle)
-    if bounds is None:
-        error("scroll", "could not decode target accessibility bounds", pid=pid)
-        return False
+def _has_keyboard_focus(pid, window, timeout=2.0, pause=0.1):
+    """True once the app itself reports `window`, or a sheet inside it, as its focused window.
 
-    x, y, width, height = bounds
-    if width <= 0 or height <= 0:
-        error("scroll", "target has no usable accessibility bounds", pid=pid,
-              width=width, height=height)
-        return False
+    A shortcut goes to the app's focused window, which may be another document of the same app.
+    """
+    app = AXUIElementCreateApplication(pid)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            focused = read_attr(app, "AXFocusedWindow") or read_attr(app, "AXMainWindow")
+            for _ in range(4):  # an open sheet is the focused window; its parent is the document window
+                if focused is None:
+                    break
+                if same_ax_element(focused, window):
+                    return True
+                focused = read_attr(focused, "AXParent")
+        except (ElementGone, AXFailure, AXUnavailable):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(pause)
 
-    event = CGEventCreateScrollWheelEvent(None, kCGScrollEventUnitLine, 1, int(dy))
-    center_x = x + width / 2.0
-    center_y = y + height / 2.0
-    CGEventSetLocation(event, CGPointMake(center_x, center_y))
-    CGEventPostToPid(pid, event)
-    info("scroll", "scroll posted to target bounds", pid=pid, dy=dy,
-         x=center_x, y=center_y)
-    return True
+
+def prepare_shortcut(pid, window, window_identity, key, mods):
+    """Make a background window able to receive a shortcut. Returns None, or why it must not be sent."""
+    problem = focus_window(pid, window, window_identity)
+    if problem:
+        return problem
+    items = shortcut_items(pid, str(key).strip().lower(), mods)
+    if items is None:
+        return "the app's menu could not be read, so it is unknown whether this shortcut can work"
+    if not items:
+        # Not a menu command: give the focus records time to take effect.
+        time.sleep(1.2)
+    elif not wait_until_enabled(items):
+        return "the app's menu command for this shortcut is disabled, so the shortcut would do nothing"
+    if not _has_keyboard_focus(pid, window):
+        return "another window of this app has the keyboard focus, so the shortcut would go to that window"
+    return None
+
+
+LINE_POINTS = 20.0
+
+
+def _scroll_area(handle):
+    """The nearest AXScrollArea at or above this element, or None."""
+    current = handle
+    for _ in range(12):
+        if current is None:
+            return None
+        if read_attr(current, "AXRole") == "AXScrollArea":
+            return current
+        current = read_attr(current, "AXParent")
+    return None
+
+
+class Scroll:
+    """One scroll of the list or text around an element, made by setting its scroll bar's value.
+
+    Scroll-wheel events sent to a background Finder window did nothing (0 of 4). The scroll bar works
+    there, and its value afterwards shows whether the view really moved.
+    """
+
+    def __init__(self, dy):
+        self.dy = dy
+        self.bar = self.start = self.goal = None
+
+    def prepare(self, handle):
+        """Work out the new position. Returns None, or why nothing can be scrolled."""
+        try:
+            area = _scroll_area(handle)
+            self.bar = None if area is None else read_attr(area, "AXVerticalScrollBar")
+            if self.bar is None:
+                return "this element is not inside anything with a vertical scroll bar"
+            self.start = float(read_attr(self.bar, "AXValue"))
+            view = ax_geometry(area)
+            heights = [size[3] for child in read_attr(area, "AXChildren") or ()
+                       if read_attr(child, "AXRole") != "AXScrollBar" and (size := ax_geometry(child))]
+        except (AXFailure, AXUnavailable, TypeError, ValueError) as exc:
+            return f"the scroll position could not be read ({exc})"
+        hidden = max(heights, default=0) - view[3] if view else 0
+        if hidden <= 0:
+            return "everything is already in view"
+        self.goal = min(1.0, max(0.0, self.start - self.dy * LINE_POINTS / hidden))
+        if abs(self.goal - self.start) < 0.001:
+            return "it is already at the " + ("top" if self.dy > 0 else "bottom")
+        return None
+
+    def deliver(self, _handle):
+        err = AXUIElementSetAttributeValue(self.bar, kAXValueAttribute, self.goal)
+        info("scroll", "scroll bar value set", start=self.start, goal=self.goal, err=int(err))
+        return err == kAXErrorSuccess
+
+    def evidence(self, _live):
+        """Evidence that the view moved the right way, or None."""
+        try:
+            now = float(read_attr(self.bar, "AXValue"))
+        except (ElementGone, AXFailure, AXUnavailable, TypeError, ValueError):
+            return None
+        moved = now - self.start
+        if abs(moved) < 0.001 or (moved > 0) != (self.goal > self.start):
+            return None
+        return f"the scroll position moved from {self.start:.0%} to {now:.0%}"

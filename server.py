@@ -14,13 +14,25 @@ from ApplicationServices import (
 )
 from agent.pipeline import run_action, settle
 from agent import act
+from agent.menu import opens_dialog, shortcut_items
+from agent.document import SavePanelCheck, saved_file_evidence
 from agent.log import info
+from agent.windows import on_visible_desktop
 
 mcp = FastMCP("mac-ax")
 
 NOTES = {
-    "TextEdit": "TextEdit: switch to plain text first (Format > Make Plain Text) unless rich text is needed. "
-                "Plain typing works in the background; Cmd+S saves without raising the window.",
+    "TextEdit": "TextEdit: Cmd+Shift+T switches a document between rich and plain text; a window with font and "
+                "style controls is rich text, so use it only then. "
+                "TextEdit saves edits to the open file by itself after a while, so if the original must stay "
+                "unchanged, make the copy BEFORE editing: press_key 's' with 'cmd+shift' on the text area, "
+                "observe, set_text the Name field (it holds '... copy') to the new file name, observe, "
+                "confirm(Name field), observe, dismiss(AXPopover). The window now shows the copy: edit it, "
+                "then save. The copy is created in the same folder as the original. "
+                "To save a new document: save(text area) opens a Save sheet. Check that its 'Where:' pop-up "
+                "shows the wanted folder; if not, pick it from that pop-up, or stop and report. "
+                "A path typed in the name field does not choose a folder. set_text the name field, observe, "
+                "press Save, then check that the file path in the evidence is the one that was asked for.",
 }
 
 _state = {"pid": None, "app": None, "snap": None}
@@ -53,6 +65,8 @@ def _format(r):
             lines.append("window_unobservable: the prior window tree is no longer available")
     else:
         lines.append(f"delivered: {r['delivered']}  settled: {r['settled']}")
+        if r.get("evidence"):
+            lines.append("evidence: " + r["evidence"])
         if r.get("focus_warning"):
             lines.append("warning: " + r["focus_warning"])
         if r["verdict"] == "delivered-unverified":
@@ -63,6 +77,9 @@ def _format(r):
     for k in ("added", "removed", "changes", "title_change"):
         if r.get(k):
             lines.append(f"{k}: {r[k]}")
+    if r.get("list_scrolled"):
+        lines.append("note: a list now shows other rows than before; a row listed as added or removed "
+                     "may only have moved into or out of view")
     if r.get("weak_pairing_by_order"):
         lines.append("warning: ambiguous repeated elements were omitted from the identity-based diff")
     lines.append("Call observe(app, title) for fresh element IDs before the next action.")
@@ -201,8 +218,18 @@ def press(element_id: str) -> str:
             "AXRow does not support AXPress in this Finder view. "
             "Use select(element_id) instead. Nothing was done."
         )
-    return _format(run_action(_state["pid"], element_id, snap,
-                              lambda handle: act.press(handle, element_id)))
+    # Only a Save sheet's own button gets the file check; any other press stays unverified.
+    in_save_sheet = (node is not None and node.identifier == "OKButton" and node.title == "Save")
+    if not in_save_sheet:
+        return _format(run_action(_state["pid"], element_id, snap,
+                                  lambda handle: act.press(handle, element_id)))
+    check = SavePanelCheck(snap)
+
+    def deliver(handle):
+        check.remember(snap)
+        return act.press(handle, element_id)
+
+    return _format(run_action(_state["pid"], element_id, snap, deliver, post_check=check.evidence))
 
 
 @mcp.tool()
@@ -233,13 +260,14 @@ def type_text(element_id: str, text: str) -> str:
         return err
     return _format(run_action(_state["pid"], element_id, snap,
                               lambda handle: act.type_text(_state["pid"], text), "value",
-                              require_focused=True))
+                              require_focused=True, typed=text))
 
 
 @mcp.tool()
 def press_key(element_id: str, key: str, modifiers: str = "") -> str:
     """Press a key with optional modifiers, e.g. key='s', modifiers='cmd+shift'.
-    Keys: letters a,s,c,v,n,w,z,x, return, tab, space, delete, escape, arrows."""
+    Keys: letters, digits, return, tab, space, delete, escape, arrows. A shortcut gives the window
+    background keyboard focus first; it is refused if its menu command stays disabled."""
     snap, err = _need_snap()
     if err:
         return err
@@ -247,31 +275,107 @@ def press_key(element_id: str, key: str, modifiers: str = "") -> str:
         mods = act.normalize_modifiers(modifiers)
     except ValueError as error:
         return f"Invalid modifiers: {error}"
+    # Shift alone is typing, not a shortcut.
+    shortcut = any(mod != "shift" for mod in mods)
     return _format(run_action(_state["pid"], element_id, snap,
                               lambda handle: act.press_key(_state["pid"], key, mods),
-                              require_focused=not bool(mods)))
+                              require_focused=not shortcut,
+                              prepare=_shortcut_preparation(key, mods) if shortcut else None))
+
+
+def _shortcut_preparation(key, mods):
+    return lambda live: act.prepare_shortcut(
+        _state["pid"], live.handles[live.nodes[0].id], live.window_identity, key, mods)
+
+
+def _same_index(element_id, live):
+    """This element's id in `live`, which run_action has already found equal to the model's snapshot."""
+    return f"s{live.version}:{element_id.rsplit(':', 1)[1]}"
+
+
+def _node(snap, element_id):
+    return next((node for node in snap.nodes if node.id == element_id), None)
+
+
+@mcp.tool()
+def confirm(element_id: str) -> str:
+    """Commit a text field, as Return would, e.g. the Name field of TextEdit's rename popover.
+    Verified only if the window title changes to the field's text."""
+    snap, err = _need_snap()
+    if err:
+        return err
+    node = _node(snap, element_id)
+    if node is not None and node.role not in ("AXTextField", "AXComboBox"):
+        return f"REJECTED: confirm() works on text fields; {element_id} is {node.role}. Nothing was done."
+    result = run_action(_state["pid"], element_id, snap,
+                        lambda handle: act.perform(handle, element_id, "AXConfirm"), expect_title=True)
+    if result["verdict"] == "verified":
+        title = str(result["title_change"][1])
+        if node.value not in (title, title.rsplit(".", 1)[0]) and str(node.value).rsplit(".", 1)[0] != title:
+            result["verdict"] = "changed-unverified"
+    return _format(result)
+
+
+@mcp.tool()
+def dismiss(element_id: str) -> str:
+    """Close an open AXPopover by its id, after confirming anything in it. Verified only if it is gone."""
+    snap, err = _need_snap()
+    if err:
+        return err
+    node = _node(snap, element_id)
+    if node is not None and node.role != "AXPopover":
+        return f"REJECTED: dismiss() works on an AXPopover; {element_id} is {node.role}. Nothing was done."
+    result = run_action(_state["pid"], element_id, snap,
+                        lambda handle: act.perform(handle, element_id, "AXCancel"))
+    after = result.get("snapshot")
+    if (result.get("delivered") and result.get("settled") and after is not None
+            and not any(item.role == "AXPopover" for item in after.nodes)):
+        result.update(verdict="verified", evidence="no popover is open any more")
+    return _format(result)
 
 
 @mcp.tool()
 def scroll(element_id: str, dy: int) -> str:
-    """Scroll the app by dy lines (positive = up)."""
+    """Scroll the list or text containing this element by dy lines: negative = down, positive = up.
+    A long list shows only the rows in view ("rows 1-19 of 42"); scroll it to reach the others."""
     snap, err = _need_snap()
     if err:
         return err
-    return _format(run_action(_state["pid"], element_id, snap,
-                              lambda handle: act.scroll(_state["pid"], dy, handle)))
+    if dy == 0:
+        return "REJECTED: dy must not be 0. Nothing was done."
+    move = act.Scroll(dy)
+    return _format(run_action(_state["pid"], element_id, snap, move.deliver,
+                              prepare=lambda live: move.prepare(live.handles[_same_index(element_id, live)]),
+                              post_check=move.evidence))
 
 
 @mcp.tool()
 def save(element_id: str) -> str:
     """Save the document with Cmd+S. element_id must be the text area id from the latest observation.
-    Verified only if the window title changes (e.g. Untitled -> file name)."""
+    Verified only if the window's file on disk holds exactly the window's text (plain text only).
+    A document that was never saved opens a Save sheet instead, and is not saved until that is finished."""
     snap, err = _need_snap()
     if err:
         return err
+    has_file = False
+
+    def prepare(live):
+        nonlocal has_file
+        problem = _shortcut_preparation("s", ("cmd",))(live)
+        if problem:
+            return problem
+        # Read the menu only now: before this, it can describe another document or none.
+        has_file = not opens_dialog(shortcut_items(_state["pid"], "s", ("cmd",)))
+        if not has_file and not on_visible_desktop(_state["pid"], live.handles[live.nodes[0].id]):
+            return ("this document was never saved, so saving opens a Save sheet, and macOS keeps its Save "
+                    "button disabled while the window is on another desktop or behind a full-screen app. "
+                    "Tell the person to leave full screen or move the window to the visible desktop")
+        return None
+
     return _format(run_action(_state["pid"], element_id, snap,
                               lambda handle: act.press_key(_state["pid"], "s", ("cmd",)),
-                              expect_title=True))
+                              prepare=prepare,
+                              post_check=lambda live: saved_file_evidence(live) if has_file else None))
 
 
 if __name__ == "__main__":
