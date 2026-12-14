@@ -22,25 +22,11 @@ from Quartz import (
 )
 
 from agent.log import info, error
-from agent.menu import shortcut_items, wait_until_enabled
+from agent.menu import KEYCODES, shortcut_items, wait_until_enabled
 from agent.observe import (
     AXFailure, AXUnavailable, ElementGone, ax_geometry, read_attr, same_ax_element,
 )
 from agent.synthetic_focus import focus_window
-
-KEYCODES = {
-    "return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53,
-    "left": 123, "right": 124, "down": 125, "up": 126,
-    "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
-    "forward_delete": 117,
-    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
-    "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
-    "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
-    "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29,
-    "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37,
-    "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44,
-    "n": 45, "m": 46, ".": 47, "`": 50,
-}
 
 MODS = {
     "cmd": kCGEventFlagMaskCommand,
@@ -194,7 +180,7 @@ def press_key(pid, key, mods=()):
     return True
 
 
-def _has_keyboard_focus(pid, window, timeout=2.0, pause=0.1):
+def has_keyboard_focus(pid, window, timeout=2.0, pause=0.1):
     """True once the app itself reports `window`, or a sheet inside it, as its focused window.
 
     A shortcut goes to the app's focused window, which may be another document of the same app.
@@ -230,7 +216,7 @@ def prepare_shortcut(pid, window, window_identity, key, mods):
         time.sleep(1.2)
     elif not wait_until_enabled(items):
         return "the app's menu command for this shortcut is disabled, so the shortcut would do nothing"
-    if not _has_keyboard_focus(pid, window):
+    if not has_keyboard_focus(pid, window):
         return "another window of this app has the keyboard focus, so the shortcut would go to that window"
     return None
 

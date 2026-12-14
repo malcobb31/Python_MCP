@@ -358,7 +358,7 @@ class SnapshotStabilityTests(unittest.TestCase):
                 action.assert_called_once_with(live.handles["s2:1"])
                 self.assertEqual(result["verdict"], expected)
 
-    def test_reused_finder_row_with_a_different_filename_cannot_verify_selection(self):
+    def test_selecting_one_of_two_lookalike_files_is_verified_only_for_the_right_one(self):
         def file_row(key, filename, selected):
             field = Element(key + "-field", "AXTextField", AXValue=filename)
             cell = Element(key + "-cell", "AXCell", AXChildren=[field])
@@ -368,17 +368,20 @@ class SnapshotStabilityTests(unittest.TestCase):
             return self.tree(version, file_row("target-slot", filename, selected),
                              file_row("decoy-slot", "decoy.txt", False))
 
-        before = capture(1, "draft-to-rename.txt", False)
-        live = capture(2, "draft-to-rename.txt", False)
-        first = capture(3, "other.txt", True)
-        final = capture(4, "other.txt", True)
-        action = Mock(return_value=True)
-        with patch.object(pipeline, "window_state", return_value="present"), \
-                patch.object(pipeline.time, "sleep"), \
-                patch.object(pipeline, "observe_window", side_effect=[live, first, final]):
-            result = pipeline.run_action(570, "s1:1", before, action, "selected", True)
-        action.assert_called_once_with(live.handles["s2:1"])
-        self.assertEqual(result["verdict"], "delivered-unverified")
+        # Both rows have the same role and label; only the file name inside tells them apart. Finder can also reuse
+        # a row for another file.
+        for now_selected, verdict in (("draft-to-rename.txt", "verified"), ("other.txt", "delivered-unverified")):
+            before = capture(1, "draft-to-rename.txt", False)
+            live = capture(2, "draft-to-rename.txt", False)
+            first, final = capture(3, now_selected, True), capture(4, now_selected, True)
+            action = Mock(return_value=True)
+            with self.subTest(now_selected=now_selected), \
+                    patch.object(pipeline, "window_state", return_value="present"), \
+                    patch.object(pipeline.time, "sleep"), \
+                    patch.object(pipeline, "observe_window", side_effect=[live, first, final]):
+                result = pipeline.run_action(570, "s1:1", before, action, "selected", True)
+                action.assert_called_once_with(live.handles["s2:1"])
+                self.assertEqual(result["verdict"], verdict)
 
 
 if __name__ == "__main__":

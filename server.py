@@ -1,9 +1,13 @@
+import asyncio
+import functools
+import os
+
 from mcp.server.fastmcp import FastMCP
 from AppKit import NSWorkspace
 
 from agent.observe import (
     observe_window, render, NoWindow, ElementGone, AXUnavailable, AXFailure,
-    read_attr,
+    is_observed_text, read_attr,
 )
 from ApplicationServices import (
     AXUIElementCreateApplication,
@@ -12,9 +16,10 @@ from ApplicationServices import (
     kAXFocusedWindowAttribute,
     kAXTitleAttribute,
 )
-from agent.pipeline import full_value, run_action, settle
+from agent.pipeline import fresh_target, full_value, run_action, settle
 from agent import act
-from agent.menu import opens_dialog, shortcut_items
+from agent.guard import Guard
+from agent.menu import KEYCODES, opens_dialog, shortcut_items
 from agent.document import SavePanelCheck, saved_file_evidence
 from agent.log import info
 from agent.windows import on_visible_desktop
@@ -33,9 +38,80 @@ NOTES = {
                 "shows the wanted folder; if not, pick it from that pop-up, or stop and report. "
                 "A path typed in the name field does not choose a folder. set_text the name field, observe, "
                 "press Save, then check that the file path in the evidence is the one that was asked for.",
+    "Finder": "Finder: files are pasted into the folder that is OPEN, not into one that is only selected. To move a "
+              "file: select its row, press_key 'c' with 'cmd' on the list, select the row of the target folder, open "
+              "it with press_key 'down' with 'cmd' on the list, then press_key 'v' with 'cmd+option' on the list, "
+              "which moves the file here. Observe that it is there. press_key '[' with 'cmd' goes back. "
+              "To rename a file: select its row, press_key 'return' on the list, observe, set_text the name field, "
+              "observe, press_key 'return' on that field.",
 }
 
 _state = {"pid": None, "app": None, "snap": None}
+guard = Guard()
+_one_at_a_time = asyncio.Lock()
+READ_CHARS = 2000  # how much text one read_text call returns
+APPROVAL_SECONDS = 90  # the harness gives up earlier; this is for a client that never answers
+APPROVAL_FORM = {
+    "type": "object",
+    "properties": {"approve": {"type": "boolean", "description": "Allow this action once"}},
+    "required": ["approve"],
+}
+
+
+async def _person_approves(decision):
+    """Ask the person through the MCP client. No answer, an error and a client that cannot ask all mean no."""
+    try:
+        context = mcp.get_context()
+        async with asyncio.timeout(APPROVAL_SECONDS):
+            answer = await context.session.elicit_form(decision.question(), APPROVAL_FORM, context.request_id)
+        approved = answer.action == "accept" and (answer.content or {}).get("approve") is True
+        info("guard_answer", "approved" if approved else "refused", what=decision.what)
+        return approved
+    except Exception as problem:  # TimeoutError too
+        info("guard_answer", "nobody could be asked, so it is refused", what=decision.what, problem=repr(problem))
+        return False
+
+
+async def _refusal(tool, args):
+    """None when this call may go ahead, else the text that tells the model why it may not."""
+    reading = tool in ("windows", "observe")
+    pid, snap = (_find_pid(args["app"]), None) if reading else (_state["pid"], _state["snap"])
+    if pid is None or (snap is None and not reading):
+        return None  # the tool says so itself and does nothing
+
+    def decide():
+        return guard.app(pid) if reading else guard.action(tool, args, pid, snap)
+
+    decision = decide()
+    if decision.kind == "allow":
+        return None
+    if decision.kind == "never":
+        info("guard_never", "forbidden", tool=tool, what=decision.what)
+        return (f"REJECTED: the agent may never {decision.what}. Nothing was done. No approval can change this. "
+                "Do not look for another way; leave it to the person and say so.")
+    if not reading:
+        stale = fresh_target(pid, args["element_id"], snap)[2]
+        if stale is not None:
+            return _format(stale)  # do not ask the person about a window that has changed
+    if guard.refusals < guard.MAX_REFUSALS and await _person_approves(decision):
+        if decide() != decision:
+            return "REJECTED: what the person approved has changed meanwhile. Nothing was done. Observe again."
+        guard.approved(pid, tool)
+        return None
+    guard.refusals += 1
+    return (f"REJECTED: this needs the person's approval and did not get it: {decision.what}. Nothing was done. "
+            "Do not look for another way to the same result. Do the rest of the task, or stop and report it.")
+
+
+def guarded(tool):
+    """Publish a tool so that the guard decides before every call. Returns the plain tool, which the tests call."""
+    @functools.wraps(tool)
+    async def checked(**args):
+        async with _one_at_a_time:  # no other call may slip in while the person is being asked
+            return await _refusal(tool.__name__, args) or tool(**args)
+
+    mcp.tool()(checked)
+    return tool
 
 
 def _find_pid(name):
@@ -114,7 +190,7 @@ def _safe_candidates(ax_app):
     return candidates
 
 
-@mcp.tool()
+@guarded
 def windows(app: str) -> str:
     """List an app's accessible windows so observe(app, title) can target one."""
     pid = _find_pid(app)
@@ -141,7 +217,7 @@ def windows(app: str) -> str:
     ) + ". Call observe(app, title) for one window."
 
 
-@mcp.tool()
+@guarded
 def observe(app: str, title: str | None = None) -> str:
     """Observe ONE window and issue element IDs only after the tree stabilizes."""
     pid = _find_pid(app)
@@ -178,7 +254,32 @@ def observe(app: str, title: str | None = None) -> str:
     return (f"NOTE: {note}\n\n" if note else "") + render(snap)
 
 
-@mcp.tool()
+@guarded
+def read_text(element_id: str, start: int = 0) -> str:
+    """Read the full text of an element whose value observe shortens to "...(+N chars)". Changes nothing.
+    Returns up to 2000 characters from position start (0 is the first) and the total length. If there is more,
+    call it again with the start it names. The element ids stay valid."""
+    snap, err = _need_snap()
+    if err:
+        return err
+    node = _node(snap, element_id)
+    if node is None:
+        return f"REJECTED: {element_id} is not in the latest snapshot. Nothing was read. Observe again."
+    text = full_value(snap, node)
+    if text is None:
+        return f"REJECTED: {element_id} has no text that can be read now. Nothing was read. Observe again."
+    if not is_observed_text(snap, node, text):
+        return (f"REJECTED: the text of {element_id} changed since the last observation, so it is not shown. "
+                "Observe again, then read it from the start.")
+    if start < 0 or start > len(text) or (start == len(text) and text):
+        return f"REJECTED: start={start} is outside the text of {element_id}, which has {len(text)} characters."
+    end = min(start + READ_CHARS, len(text))
+    more = f"There is more: call read_text with start={end}." if end < len(text) else "This is the end of the text."
+    return (f"{element_id}: {end - start} characters from position {start}, of {len(text)} in total. {more} "
+            f"Everything below this line is the text.\n{text[start:end]}")
+
+
+@guarded
 def select(element_id: str) -> str:
     """Select a uniquely identifiable Finder AXRow through AXSelected."""
     snap, err = _need_snap()
@@ -206,7 +307,7 @@ def select(element_id: str) -> str:
     )
 
 
-@mcp.tool()
+@guarded
 def press(element_id: str) -> str:
     """Press (click) a button/checkbox/etc. by id from the latest observation."""
     snap, err = _need_snap()
@@ -232,7 +333,7 @@ def press(element_id: str) -> str:
     return _format(run_action(_state["pid"], element_id, snap, deliver, post_check=check.evidence))
 
 
-@mcp.tool()
+@guarded
 def set_text(element_id: str, text: str) -> str:
     """Replace the WHOLE value of a text field by id. To change or add only part of a text, use replace_text."""
     snap, err = _need_snap()
@@ -242,7 +343,7 @@ def set_text(element_id: str, text: str) -> str:
                               lambda handle: act.set_value(handle, element_id, text), "value", text))
 
 
-@mcp.tool()
+@guarded
 def replace_text(element_id: str, old: str, new: str) -> str:
     """Change one part of a text and keep everything else exactly as it is, including line breaks.
     old must occur exactly once in the element's full text, also in any part the tree shortens. To add
@@ -270,7 +371,7 @@ def replace_text(element_id: str, old: str, new: str) -> str:
     return _format(run_action(_state["pid"], element_id, snap, deliver, "value", wanted))
 
 
-@mcp.tool()
+@guarded
 def focus(element_id: str) -> str:
     """Request accessibility focus for an element without raising its app window."""
     snap, err = _need_snap()
@@ -280,7 +381,7 @@ def focus(element_id: str) -> str:
                               lambda handle: act.focus(handle, element_id), "focused", True))
 
 
-@mcp.tool()
+@guarded
 def type_text(element_id: str, text: str) -> str:
     """Type to an element only when its accessibility focused state is confirmed true."""
     snap, err = _need_snap()
@@ -291,7 +392,7 @@ def type_text(element_id: str, text: str) -> str:
                               require_focused=True, typed=text))
 
 
-@mcp.tool()
+@guarded
 def press_key(element_id: str, key: str, modifiers: str = "") -> str:
     """Press a key with optional modifiers, e.g. key='s', modifiers='cmd+shift'.
     Keys: letters, digits, return, tab, space, delete, escape, arrows. A shortcut gives the window
@@ -299,10 +400,13 @@ def press_key(element_id: str, key: str, modifiers: str = "") -> str:
     snap, err = _need_snap()
     if err:
         return err
+    key = key.strip().lower()
+    if key not in KEYCODES:
+        return f"REJECTED: unknown key {key!r}. Nothing was done."
     try:
         mods = act.normalize_modifiers(modifiers)
     except ValueError as error:
-        return f"Invalid modifiers: {error}"
+        return f"REJECTED: {error}. Nothing was done."
     # Shift alone is typing, not a shortcut.
     shortcut = any(mod != "shift" for mod in mods)
     return _format(run_action(_state["pid"], element_id, snap,
@@ -325,7 +429,7 @@ def _node(snap, element_id):
     return next((node for node in snap.nodes if node.id == element_id), None)
 
 
-@mcp.tool()
+@guarded
 def confirm(element_id: str) -> str:
     """Commit a text field, as Return would, e.g. the Name field of TextEdit's rename popover.
     Verified only if the window title changes to the field's text."""
@@ -344,7 +448,7 @@ def confirm(element_id: str) -> str:
     return _format(result)
 
 
-@mcp.tool()
+@guarded
 def dismiss(element_id: str) -> str:
     """Close an open AXPopover by its id, after confirming anything in it. Verified only if it is gone."""
     snap, err = _need_snap()
@@ -362,7 +466,7 @@ def dismiss(element_id: str) -> str:
     return _format(result)
 
 
-@mcp.tool()
+@guarded
 def scroll(element_id: str, dy: int) -> str:
     """Scroll the list or text containing this element by dy lines: negative = down, positive = up.
     A long list shows only the rows in view ("rows 1-19 of 42"); scroll it to reach the others."""
@@ -377,7 +481,7 @@ def scroll(element_id: str, dy: int) -> str:
                               post_check=move.evidence))
 
 
-@mcp.tool()
+@guarded
 def save(element_id: str) -> str:
     """Save the document with Cmd+S. element_id must be the text area id from the latest observation.
     Verified only if the window's file on disk holds exactly the window's text (plain text only).
@@ -407,5 +511,7 @@ def save(element_id: str) -> str:
 
 
 if __name__ == "__main__":
+    if os.geteuid() == 0:
+        raise SystemExit("REFUSED: never run the agent as root or with sudo.")
     info("server_start", "mcp server starting")
     mcp.run()

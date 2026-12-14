@@ -10,7 +10,6 @@ from agent.observe import (
     ElementGone,
     NoWindow,
     _window_candidates,
-    fingerprint,
     observe_window,
     read_attr,
     render,
@@ -18,7 +17,7 @@ from agent.observe import (
 )
 from agent.precheck import precheck, Rejected, row_identity
 from agent.diff import diff_nodes, diff_changes, has_weak_pairs
-from agent.verdict import verdict, verdict_title
+from agent.verdict import verdict_title
 from agent.windows import window_state
 
 # A window identity is only trusted when it is a unique AX identifier or an exact
@@ -364,6 +363,84 @@ def _action_error(pid, error, before):
     return result
 
 
+def fresh_target(pid, node_id, before, require_focused=False):
+    """Read the window again and find the target in it.
+
+    Returns (live snapshot, the target's id in it, None) when the window is exactly as the model last saw it,
+    else (None, None, the rejection). Nothing is sent to the app here.
+    """
+    def rejected(message, snapshot=None):
+        return None, None, _rejected(message, snapshot)
+
+    try:
+        precheck(node_id, before)
+    except Rejected as e:
+        return rejected(str(e))
+
+    try:
+        state = window_state(pid)
+        if state != "present":
+            return rejected(
+                f"REJECTED: the target window is not safely present ({state}). "
+                "Nothing was done. Observe the app again."
+            )
+        live = observe_window(pid, title=before.window_title)
+    except (NoWindow, ElementGone, AXUnavailable, AXFailure) as e:
+        return rejected(
+            f"REJECTED: the observed window could not be rechecked ({e}). Nothing was done. "
+            "Observe the app again."
+        )
+
+    missing = _identity_problems(before, live)
+    if missing:
+        return rejected(
+            "REJECTED: identity check failed. Nothing was done. "
+            f"Missing or invalid: {', '.join(missing)}. "
+            f"Before token={before.process_token!r}, "
+            f"Live token={live.process_token!r}, "
+            f"Before window={before.window_identity!r}, "
+            f"Live window={live.window_identity!r}"
+        )
+
+    mismatch = first_mismatch(before, live)
+    if mismatch is not None:
+        debug("signature_mismatch", "tree differs between observe and act", **mismatch)
+        return rejected(
+            "REJECTED: the window or its accessibility state changed since the last observation. "
+            "Nothing was done. The current tree follows; choose a current id after checking it.\n\n"
+            + render(live),
+            live,
+        )
+
+    try:
+        old_index = int(node_id.rsplit(":", 1)[1])
+        live_id = f"s{live.version}:{old_index}"
+        precheck(live_id, live)
+    except (ValueError, Rejected) as e:
+        return rejected(
+            f"REJECTED: the target could not be matched safely after a fresh read ({e}). "
+            "Nothing was done. Observe again.\n\n" + render(live),
+            live,
+        )
+
+    node = next(n for n in live.nodes if n.id == live_id)
+    overlay = _open_overlay_elsewhere(live, node)
+    if overlay is not None:
+        return rejected(
+            f"REJECTED: {overlay.id} ({overlay.role}) is open and {live_id} is outside it. Nothing was done. "
+            "Finish it first: confirm(id) its text field or press one of its buttons, then dismiss(id) "
+            "the popover if it stays open.\n\n" + render(live),
+            live,
+        )
+    if require_focused and node.focused is not True:
+        return rejected(
+            f"REJECTED: {live_id} is not confirmed focused. Nothing was done. "
+            "Use focus(id), then inspect its result before typing.\n\n" + render(live),
+            live,
+        )
+    return live, live_id, None
+
+
 def run_action(pid, node_id, before, act, expected_field=None, expected_new=None, expect_title=None,
                require_focused=False, prepare=None, post_check=None, typed=None):
     """Fresh-check the exact window before acting, then report its observed tree diff.
@@ -376,73 +453,10 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
     again afterwards. typed is text sent as key events: verified only if the target's value gained exactly it.
     post_check(live) runs after the action and returns evidence that it worked, or None.
     """
-    try:
-        precheck(node_id, before)
-    except Rejected as e:
-        return _rejected(str(e))
-
-    try:
-        state = window_state(pid)
-        if state != "present":
-            return _rejected(
-                f"REJECTED: the target window is not safely present ({state}). "
-                "Nothing was done. Observe the app again."
-            )
-        live = observe_window(pid, title=before.window_title)
-    except (NoWindow, ElementGone, AXUnavailable, AXFailure) as e:
-        return _rejected(
-            f"REJECTED: the observed window could not be rechecked ({e}). Nothing was done. "
-            "Observe the app again."
-        )
-
-    missing = _identity_problems(before, live)
-    if missing:
-        return _rejected(
-            "REJECTED: identity check failed. Nothing was done. "
-            f"Missing or invalid: {', '.join(missing)}. "
-            f"Before token={before.process_token!r}, "
-            f"Live token={live.process_token!r}, "
-            f"Before window={before.window_identity!r}, "
-            f"Live window={live.window_identity!r}"
-        )
-
-    mismatch = first_mismatch(before, live)
-    if mismatch is not None:
-        debug("signature_mismatch", "tree differs between observe and act", **mismatch)
-        return _rejected(
-            "REJECTED: the window or its accessibility state changed since the last observation. "
-            "Nothing was done. The current tree follows; choose a current id after checking it.\n\n"
-            + render(live),
-            live,
-        )
-
-    try:
-        old_index = int(node_id.rsplit(":", 1)[1])
-        live_id = f"s{live.version}:{old_index}"
-        precheck(live_id, live)
-    except (ValueError, Rejected) as e:
-        return _rejected(
-            f"REJECTED: the target could not be matched safely after a fresh read ({e}). "
-            "Nothing was done. Observe again.\n\n" + render(live),
-            live,
-        )
-
+    live, live_id, rejection = fresh_target(pid, node_id, before, require_focused)
+    if rejection is not None:
+        return rejection
     node = next(n for n in live.nodes if n.id == live_id)
-    overlay = _open_overlay_elsewhere(live, node)
-    if overlay is not None:
-        return _rejected(
-            f"REJECTED: {overlay.id} ({overlay.role}) is open and {live_id} is outside it. Nothing was done. "
-            "Finish it first: confirm(id) its text field or press one of its buttons, then dismiss(id) "
-            "the popover if it stays open.\n\n" + render(live),
-            live,
-        )
-    if require_focused and node.focused is not True:
-        return _rejected(
-            f"REJECTED: {live_id} is not confirmed focused. Nothing was done. "
-            "Use focus(id), then inspect its result before typing.\n\n" + render(live),
-            live,
-        )
-    fp = fingerprint(live, live_id)
     ready = None
     if prepare is not None:
         try:
@@ -572,12 +586,11 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
         # not proof that rename mode started). Say so instead of claiming "verified".
         action_verdict = "delivered-unverified"
     else:
-        proven = (verdict(changes, fp, expected_field, expected_new) == "verified" if expected_field == "selected"
-                  else _target_holds(live, live_id, after, expected_field, expected_new, typed, old_text))
+        proven = _target_holds(live, live_id, after, expected_field, expected_new, typed, old_text)
         action_verdict = "verified" if proven else "delivered-unverified"
         if action_verdict == "verified" and expected_field == "selected":
-            # The shared fingerprint only says "some identical-looking row changed". Require the very
-            # same native element, with the same path and descendant text, to be the one that changed.
+            # Two files of the same size, date and kind look alike in the diff. Require the very same
+            # native element, with the same path and descendant text, to be the one that is selected.
             wanted = row_identity(live, node)
             owners = [n for n in after.nodes
                       if getattr(n, expected_field) == expected_new and n.role == node.role

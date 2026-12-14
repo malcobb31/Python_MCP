@@ -3,9 +3,10 @@
 ## What the model sees
 
 The model sees one app window at a time: role, title, description, a value capped at 200
-characters, enabled/focused state, and depth in the accessibility tree. A short TextEdit note
-recommends plain text. A long list shows only the rows in view, with a count such as "rows 1-19 of 42",
-and a warning if a selected row is out of view; the model scrolls to reach the others. Each ID has a process-lifetime snapshot version and a walk-order index;
+characters, enabled/focused state, and depth in the accessibility tree. For TextEdit and Finder it also gets
+a short note on how that app behaves, such as "files are pasted into the folder that is open". A long list shows only the rows in view, with a count such as "rows 1-19 of 42",
+and a warning if a selected row is out of view; the model scrolls to reach the others. `read_text` returns the rest of a longer
+text in parts, but only while the text is still exactly the one in the last snapshot. Each ID has a process-lifetime snapshot version and a walk-order index;
 AXUIElement handles remain inside the MCP server.
 
 Before acting, the server checks that the process and window still have identifiable lifetimes,
@@ -21,8 +22,8 @@ whole prior tree as no longer observable and asks the model to observe again.
 An AX success code or posted event is only delivery evidence. `set_text` is verified only when the
 target value changes to the requested value. `replace_text` changes one part that must occur exactly once, and is
 verified only when the whole text is as expected; a model that retyped a whole document had dropped its last line break. `focus` is verified only when the accessibility
-focused state becomes true. `select` is verified only when the same row becomes
-selected. `scroll` is verified only when the scroll bar's value has moved the right way. Clicks and keys are always reported as `delivered-unverified`, with the tree diff,
+focused state becomes true. `select` is verified only when the very same native row, still with the same file
+name, is selected; other files may look identical in the diff. `scroll` is verified only when the scroll bar's value has moved the right way. Clicks and keys are always reported as `delivered-unverified`, with the tree diff,
 because a change alone does not prove the intended effect. `save` is verified only when the window's own
 file on disk holds exactly the text shown in the window. Pressing Save in a Save sheet needs more: the
 file must also have been written by that press. A document that still needs a name is never verified by
@@ -37,6 +38,34 @@ raising a window. `scroll` sets the value of the scroll bar around the target, b
 scroll-wheel events sent to a background Finder window did nothing (0 of 4). The benchmark's focus monitor
 samples the active app, the app that owns the topmost window, and the pointer every 20 ms for the
 whole run. Window order alone is not enough: an active app with no open window is invisible to it.
+When a person uses the Mac during a run, macOS's counters for real mouse and keyboard input tell their cursor
+movement from a program's. A front-app change within 1.5 seconds after a real click, shortcut or swipe counts as
+the person's. A switch that the agent caused in just that moment would be missed, so the total is always shown too.
+
+## What it may do alone
+
+The model can be wrong, and a document can contain text such as "delete everything". A prompt cannot be trusted
+to resist that, so the rule sits in the server (`agent/guard.py`), where neither the model nor a document can
+change it. It is an allow-list: actions known to be harmless run at once, everything else asks the person, and
+some things are refused whatever the person says. An unknown button, an unreadable menu and a failed check all ask.
+No answer means no.
+
+- **What counts is the effect, not the tool.** A shortcut is looked up in the app's menu, so Cmd+Delete is judged
+  as "Move to Bin". Text changes are compared word by word with what the person had written, so many small deletions
+  add up to one question.
+- **The person approves one exact action.** The question names the files or the text. The window must still be as
+  the model saw it, before the question and again after the answer.
+- **No way to more permissions.** Terminals, code editors, System Settings, password managers and the app that
+  started the agent are never used. They could run commands, grant permissions or answer the agent's own questions.
+  There is no tool that runs commands, and the server refuses to run as root.
+
+The question travels through MCP elicitation to the harness, which asks in the terminal and shows a
+notification. This is only as strong as the MCP host: one that answers "yes" by itself removes the
+protection, except for what is never allowed. The guard does not judge whether an allowed edit is the right one.
+
+We ruled out a list of forbidden words such as "delete". In a replay of 421 actions from 74 recorded model runs,
+the guard would have asked about 21. They were unlabelled buttons and unusual shortcuts, and none contained such a
+word, so that list would have let all 21 through.
 
 ## Working in the background
 

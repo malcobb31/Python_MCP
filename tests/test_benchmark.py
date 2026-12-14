@@ -75,16 +75,12 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual((rows[0]["ok"], rows[0]["false_done"]), (False, false_done))
 
     def test_a_failed_setup_undoes_what_it_already_did(self):
-        with patch.object(bench, "current_front_pid", return_value=7), \
-                patch.object(bench, "restore_front", return_value=True) as restore, patch.object(bench, "osa"), \
-                patch.object(bench, "serve_folder"), patch.object(bench, "stop_server") as stop, \
-                patch.object(bench, "wait_for_safari_page"), patch.object(bench, "close_safari_fixtures") as close, \
-                patch.object(bench, "quit_textedit", side_effect=RuntimeError("TextEdit is busy")), \
-                patch.object(bench, "close_bench_finder_windows"):
+        with patch.object(bench, "serve_folder"), patch.object(bench, "stop_server") as stop, \
+                patch.object(bench, "open_safari_page"), patch.object(bench, "close_safari_fixtures") as close, \
+                patch.object(bench, "quit_textedit", side_effect=RuntimeError("TextEdit is busy")):
             with self.assertRaisesRegex(RuntimeError, "TextEdit is busy"):
                 bench.task7_reset(self.folder)
         stop.assert_called_once()
-        restore.assert_called_once_with(7)
         self.assertEqual(close.call_count, 2)
 
     def test_a_failing_undo_step_does_not_hide_the_setup_error(self):
@@ -174,6 +170,71 @@ class BenchmarkTests(unittest.TestCase):
                     patch.object(bench, "observe_window", return_value=Mock(nodes=nodes, handles={v: v for v in values})):
                 self.assertEqual(bench.focus_note_body_and_move_caret(570), ready)
                 self.assertEqual([c.args[0] for c in act.focus.call_args_list], ["Starting note"] if ready else [])
+
+    def test_setup_never_closes_a_document_of_the_person(self):
+        listing = ("letter.txt\t/Users/me/letter.txt\ttrue\n"  # theirs, saved
+                   "Untitled\tmissing value\ttrue\n"  # theirs, never saved
+                   "Untitled 2\tmissing value\tfalse\n"  # empty, so nothing can be lost
+                   "keep.txt\t/tmp/mac_ax_bench_x/keep.txt\ttrue\n")  # the benchmark's own
+        with patch.object(bench, "running_pid", return_value=7), patch.object(bench, "osa", return_value=listing) as osa, \
+                patch.object(bench.subprocess, "run", return_value=Mock(returncode=0)):
+            self.assertEqual(bench.personal_documents(), ["letter.txt", "Untitled"])
+            with self.assertRaisesRegex(RuntimeError, "letter.txt, Untitled.*Nothing was closed"):
+                bench.quit_textedit()
+            self.assertFalse(any("close every document" in call.args[0] for call in osa.call_args_list))
+            with patch.object(bench, "_own_textedit", {7}):  # a new document in a TextEdit that setup started
+                self.assertEqual(bench.personal_documents(), ["letter.txt"])
+
+    def test_only_a_window_as_large_as_a_display_is_full_screen(self):
+        def window(height, layer=0):
+            return {"kCGWindowLayer": layer, "kCGWindowOwnerName": "Code",
+                    "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 1792, "Height": height}}
+
+        display = Mock(origin=Mock(x=0, y=0), size=Mock(width=1792, height=1120))
+        for windows, app in (([window(1120)], "Code"), ([window(1090)], None), ([window(1120, layer=25)], None), ([], None)):
+            with self.subTest(windows=windows), patch.object(bench, "CGGetActiveDisplayList", return_value=(0, [1], 1)), \
+                    patch.object(bench, "CGDisplayBounds", return_value=display), \
+                    patch.object(bench, "CGWindowListCopyWindowInfo", return_value=windows):
+                self.assertEqual(bench.full_screen_app(), app)
+
+    def test_a_save_task_waits_until_the_person_works_in_a_window_on_the_desktop(self):
+        # full-screen app, active app, app with the topmost window
+        for full_screen, active, topmost, waits in ((None, 1, 1, False), ("Code", 1, 1, True), (None, 1, 2, True)):
+            with self.subTest(full_screen=full_screen, topmost=topmost), \
+                    patch.object(bench, "full_screen_app", return_value=full_screen), \
+                    patch.object(bench, "front_process_pid", return_value=active), \
+                    patch.object(bench, "top_window_pid", return_value=topmost), \
+                    patch.object(bench.time, "sleep") as sleep, redirect_stdout(StringIO()) as shown:
+                bench.wait_for_desktop(timeout=0)
+                self.assertEqual(("ACTION NEEDED" in shown.getvalue(), sleep.called), (waits, waits))
+
+    def test_the_report_names_every_file_and_marks_what_is_wrong(self):
+        there, gone = self.folder / "new.txt", self.folder / "old.txt"
+        there.write_text("x")
+        for expected_there, expected_gone, marks in ((True, False, 0), (False, True, 2)):
+            files = bench.file_report({"files": [("renamed to", there, expected_there), ("old name", gone, expected_gone)]})
+            self.assertEqual([(item["path"], item["exists"]) for item in files], [(str(there), True), (str(gone), False)])
+            with redirect_stdout(StringIO()) as shown:
+                bench.print_files({"files": files})
+            self.assertIn(str(there), shown.getvalue())
+            self.assertEqual(shown.getvalue().count("<-"), marks)
+
+    def test_with_a_live_person_only_what_they_did_not_do_themselves_counts(self):
+        document, output = self.folder / "a.txt", self.folder / "b.txt"
+        document.write_text("old\n")
+        output.write_text("old\nAGENT_CHANGE=ok\n")
+        saw_change = {"tool_results": [{"tool": "replace_text", "text": "AGENT_CHANGE=ok"}]}
+        for typed, result, ok in (
+                ("Starting note hello", {"focus_moves": 4, "mouse_moves": 90}, True),
+                ("Starting note", {}, False),  # nobody typed, so it proves nothing
+                ("Starting note hello", {"focus_moves_not_by_person": 1}, False),
+                ("Starting note hello", {"mouse_by_program": 1}, False)):
+            context = {"output": output, "document": document, "original": "old\n", "expected": output.read_text(),
+                       "note_id": "n", "note_before": "Starting note", "human_text": None, "typing": {}}
+            with self.subTest(typed=typed, result=result), patch.object(bench, "user_note_body", return_value=typed):
+                row = bench.task8_verify(context, {**saw_change, **result})
+                self.assertEqual(row["ok"], ok)
+                self.assertNotIn("hello", str(row))  # what the person typed stays out of the report
 
     def test_one_switch_counts_once_and_each_signal_has_its_own_baseline(self):
         def event(signal, old, new):

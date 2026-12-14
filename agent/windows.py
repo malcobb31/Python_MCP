@@ -12,7 +12,6 @@ from agent.focus import APP_SERVICES
 from agent.observe import (
     _pick_window,
     NoWindow,
-    read_attr,
     ElementGone,
     AXUnavailable,
     AXFailure,

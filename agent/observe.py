@@ -138,6 +138,10 @@ def read_soft(element, name, snap, index=-1):
         return UNREADABLE
 
 
+def _digest(text):
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
 def _short(value):
     if value is None:
         return None
@@ -296,9 +300,7 @@ def _walk(element, depth, snap, counter, parent_id=None):
     def read(name):
         value = read_soft(element, name, snap, index)
         if isinstance(value, str) and len(value) > MAX_VALUE_CHARS:
-            snap.text_digests[index, str(name)] = hashlib.sha256(
-                value.encode("utf-8", errors="surrogatepass")
-            ).hexdigest()
+            snap.text_digests[index, str(name)] = _digest(value)
         return value
 
     role = str(read(kAXRoleAttribute) or "?")
@@ -333,6 +335,13 @@ def _walk(element, depth, snap, counter, parent_id=None):
     children, node.rows = _rows_in_view(element, role, children)
     for child in children:
         _walk(child, depth + 1, snap, counter, node_id)
+
+
+def is_observed_text(snap, node, text):
+    """True when `text` is exactly the value this node had in the snapshot, also past the shortened part."""
+    index = int(node.id.rsplit(":", 1)[1])
+    digest = snap.text_digests.get((index, str(kAXValueAttribute)))
+    return _short(text) == node.value and (_digest(text) if len(text) > MAX_VALUE_CHARS else None) == digest
 
 
 _STATIC_TEXT_ROLES = {"AXStaticText", "AXHeading", "AXLink"}
