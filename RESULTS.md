@@ -1,39 +1,47 @@
 # Benchmark results
 
-**Status: incomplete.** Only task 2 has measured runs on the current revision, and there are only
-two. The full benchmark (eight tasks, several runs each) still has to be run.
+**Status: incomplete.** Tasks 1 and 2 pass on the current version, task 8 fails, and tasks 3-7 have no
+completed run. The full benchmark (eight tasks, several runs each, one model) still has to be run.
 
-## Current revision (2026-12-14)
+## Current version (14 December 2026)
 
-Model `meta/muse-ember-1.1:free` through OpenRouter, 240-second timeout, two invocations:
+All runs used free models through OpenRouter with a 240-second timeout. A run that a provider or
+account rate limit (HTTP 429) ended is not in this table; those are listed below it.
 
-| Task 2: rename a file | Run at 15:26 | Run at 15:29 |
-| --- | ---: | ---: |
-| Runs requested | 1 | 5 |
-| Setup failures (not measured) | 0 | 4 |
-| Measured runs (N) | 1 | 1 |
-| Passes | 1/1 | 0/1 |
-| Timeouts | 0/1 | 0/1 |
-| False "done" claims | 0/1 | 0/1 (no answer given) |
-| Runs with front-app changes | 0/1 | 0/1 |
-| Runs with cursor movement | 0/1 | 0/1 |
-| Prompt-to-end time | 26.02s | 25.29s (ended by error) |
+| Task | Model | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves | p50 | p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1. Read value | Nemotron | 1 | 1/1 | 0/1 | 0/1 | 0/1 | 0/1 | 9.01s | 9.01s |
+| 2. Rename item | Nemotron | 4 | 4/4 | 0/4 | 0/4 | 0/4 | 0/4 | 48.39s | 55.08s |
+| 2. Rename item | Muse Ember | 1 | 1/1 | 0/1 | 0/1 | 0/1 | 0/1 | 26.02s | 26.02s |
+| 8. Background work | Nemotron | 1 | **0/1** | 0/1 | 0/1 | 0/1 | 0/1 | 160.02s | 160.02s |
+| 3, 4, 5, 6, 7 | - | 0 | - | - | - | - | - | - | - |
 
-Over both, that is 1 pass in 2 measured runs. With N=1 per invocation, p50 and p95 are just that one
-time and say nothing about the spread.
+Nemotron is `nvidia/nemotron-3-ultra-550b-a55b:free`; Muse Ember is `meta/muse-ember-1.1:free`. p95 is
+nearest-rank, so with these small N it is simply the slowest run.
 
-Tasks 1 and 3-8 have **no measured runs** on this revision. The setup code for tasks 2, 4 and 5
-changed after these runs and has not been exercised live.
+### Runs ended by a rate limit
 
-### What failed
+| Task | Cut off after the agent had acted | Cut off before any change |
+| --- | --- | ---: |
+| 2 | 2: one had already renamed the file correctly; one had typed the name but not confirmed it | 2 |
+| 3 | 1: text typed, but no file saved after 26 tool calls (148s) | 1 |
+| 4, 5, 6, 7 | 0 | 2 each |
+| 8 | 0 | 1 |
 
-- **Provider rate limit (15:29, run 1).** The model had typed the new filename but got HTTP 429
-  before it could press Return. The file was not renamed and no other file changed. It is counted as
-  a failed run.
-- **Finder busy (15:29, runs 2-5).** Setup failed with Finder error -15260, so the agent never
-  started. The likely cause, not reproduced, is that run 1 left Finder's rename box open and the next
-  setup changed the files under it. Setup now closes old benchmark windows first and stops the task
-  if Finder stays busy.
+Four more task 2 runs never started, because Finder was busy (error -15260) after an earlier cut-off run.
+
+### What failed, and why
+
+- **Task 8.** The agent added the line to the background document but could not save it as a new file,
+  and it said so. The original was changed, and the simulated typing did not reach Notes.
+- **Saving to a new file in the background (tasks 3, 5, 7 and 8 need it).** With TextEdit in the
+  background, macOS disables its Save, Save As and Duplicate commands, so the shortcuts do nothing. In a
+  separate test, a synthetic "app activated" event sent only to TextEdit enabled them without changing
+  the front app. This is not in the agent, and no complete background save has been shown.
+- **Changed original.** TextEdit autosaves in place. In a test, a background edit reached the file after
+  31 seconds with no save command. In task 8 the file changed 14 seconds before the agent pressed Cmd+S.
+- **Simulated typing (a benchmark fault).** In a later test Notes was running with no window open, so
+  there was nowhere to type. The setup has to open the note first.
 
 ## Earlier development runs
 
@@ -59,9 +67,10 @@ nothing was measured.
 
 ## Limits of this evidence
 
-- The raw JSON for the runs above is no longer available: the `benchmark_results/` folder was removed
-  on 14 December. The task 2 figures come from terminal output and a summary made from the JSON
-  before that. The task 5 table comes from the leftover fixture files.
+- `benchmark_results/` was removed at about 15:35 on 14 December, so no raw JSON remains for any
+  earlier run. That covers the Muse Ember runs, the Finder failures and the development runs, whose
+  figures come from terminal output and a summary made before the removal. JSON for later runs exists
+  locally but is not in the repository. The task 5 table comes from the leftover fixture files.
 - The prompts for tasks 2 and 5 spell out the steps to take. They measure whether the agent can carry
   out a known procedure safely, not whether it can work one out.
 
@@ -81,8 +90,7 @@ These values are derived from [bench_task1.json](bench_task1.json) and
 old `focus_moves` field combined front-app changes with pointer movement. They are not comparable
 to, or a substitute for, runs of this revision. In one task-3 run the agent reported Save as
 unverified even though the independent file check passed; another run was rejected as stale,
-observed again, then saved successfully. No raw files remain for
-any other task.
+observed again, then saved successfully.
 
 The complete command for a reproducible current run is in [README.md](README.md). It writes one
 JSON file per scenario into a new timestamped directory.

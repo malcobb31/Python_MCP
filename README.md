@@ -100,7 +100,8 @@ This runs 8 tasks three times each (24 runs). Use `--task 2` for one task or
 | 7 | Copy information from Safari to TextEdit |
 | 8 | Work in the background while text is typed into Notes |
 
-Each task has its own verifier that checks files or app state, never the model's final message.
+Each task has its own verifier. It checks files or app state, not the model's claim to be done. Task 1
+also compares the model's reported number with the known correct value.
 The summary reports passes, timeouts, false "done" claims, front-app and cursor movement, and
 p50/p95 time with N. With N=3, p95 is the slowest run.
 
@@ -114,6 +115,8 @@ the synthetic files are kept.
 
 ## Known limits
 
+- **Saving to a new file does not work yet while TextEdit is in the background**, because macOS disables
+  its Save and Duplicate commands there. See [RESULTS.md](RESULTS.md).
 - Free models can be rate-limited (HTTP 429). Those runs are left out of the pass rate and listed
   separately. At the daily cap the benchmark stops and prints the command to continue.
 - If Finder stays busy during setup, the remaining runs of that task are skipped. Dismiss any

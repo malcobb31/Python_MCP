@@ -97,7 +97,7 @@ process/window checks, and safe rejection implemented. M4 process-targeted input
 front-app/mouse sampling implemented. M5 MCP server implemented with the official `mcp` SDK. M6
 live harness implemented. M7 all eight benchmark scenarios, resets, independent verifiers, and
 statistics implemented. M8 README, design note, and results report written. The current revision has
-live runs of task 2 only; a full eight-task benchmark run is still needed (see `RESULTS.md`).
+passes for tasks 1 and 2 only; task 8 fails and tasks 3-7 have no completed run. A full eight-task benchmark run is still needed (see `RESULTS.md`).
 
 ## Current state (UPDATE THIS after each milestone)
 - Implemented: observation, role/label fingerprints, strong/weak target checks, snapshot-scoped
@@ -116,8 +116,7 @@ live runs of task 2 only; a full eight-task benchmark run is still needed (see `
   Escape sent to Finder if it refuses; if it stays busy, the remaining attempts of that task are
   skipped. Tested with stubs only, not yet against a live stuck Finder.
 - Task 5: setup opens TextEdit in the background again and restores the front app, as in the other
-  tasks. HYPOTHESIS: its Cmd+Shift+S step still works with TextEdit in the background; no run has
-  checked this yet.
+  tasks. Its Cmd+Shift+S step cannot work until the agent handles background menus (see task 8).
 - `bench.py` shows on-screen instructions (key, checklist, FINISHED/STOPPED) and stops at the daily
   free-request cap with a resume command. Runs ended by a 429 are left out of pass rates, but those
   where the agent had already acted are counted as `cut_off_after_acting` with their verifier result.

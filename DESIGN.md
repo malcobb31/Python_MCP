@@ -19,11 +19,13 @@ whole prior tree as no longer observable and asks the model to observe again.
 
 An AX success code or posted event is only delivery evidence. `set_text` is verified only when the
 target value changes to the requested value. `focus` is verified only when the accessibility
-focused state becomes true. Click, key, and scroll actions need an observable tree change. `save`
+focused state becomes true. `select` is verified only when the same row becomes
+selected. Clicks, keys and scrolls are always reported as `delivered-unverified`, with the tree diff,
+because a change alone does not prove the intended effect. `save`
 is verified when the window title changes or TextEdit exposes a labelled file proxy; that is GUI
 evidence of a save, not proof of file bytes. The benchmark separately reads files, checks source
-and destination contents, and checks the Notes input and focus monitor. It never uses the model's
-final message as its verifier.
+and destination contents, and checks the Notes input and focus monitor. It never
+trusts the model's claim to be done; task 1 compares the reported number with the known value.
 
 Keyboard events use `CGEventPostToPid`; `set_text` writes the named AX value. The focus tool asks
 the target element for AX focus and checks the resulting tree without calling `activate` or
@@ -32,10 +34,9 @@ bounds as the event location; the physical cursor is not moved. The benchmark's 
 samples the front app and pointer every 20 ms for the whole run.
 
 The tree is a partial view. It is limited to 400 nodes and depth 12, values are shortened, and
-some AX attributes can be unreadable. A process launch token and a WindowServer window number
-matched to AX bounds are required before writes. A unique AX identifier is retained as diagnostic
-information but does not authorize a write by itself. Actions stop when the WindowServer match is
-unavailable. The matching filter (layer, alpha, size, and bounds) still needs validation on more
+some AX attributes can be unreadable. Writes require a process launch token and a window
+identity: a WindowServer window number matched to AX bounds or, failing that, a corroborated AX
+identifier. Actions stop when neither is available. The matching filter (layer, alpha, size, and bounds) still needs validation on more
 apps and display configurations. A 20 ms sampler can miss shorter focus transitions. Save's
 title/proxy check cannot prove the contents written to disk; the independent benchmark verifier
 catches that for its fixtures.
