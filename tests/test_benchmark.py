@@ -21,6 +21,7 @@ class BenchmarkTests(unittest.TestCase):
         self.enterContext(redirect_stdout(StringIO()))
         self.enterContext(redirect_stderr(StringIO()))
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.screen_locked = Mock(return_value=False)
 
     def run_main(self, verify, agent, count=2):
         """Run the real main loop on a fake task 1. Returns the saved rows and the cleanup mock."""
@@ -33,7 +34,8 @@ class BenchmarkTests(unittest.TestCase):
 
         with patch.dict(bench.TASKS, {"1": {"name": "fake", "reset": reset, "verify": verify}}), \
                 patch.object(bench, "ask_for_key"), patch.object(bench, "require_accessibility_permission"), \
-                patch.object(bench, "run", agent):
+                patch.object(bench, "run", agent), patch.object(bench, "keep_awake"), \
+                patch.object(bench, "screen_locked", self.screen_locked):
             try:
                 bench.main(["1"], count, "fake", 5, str(self.folder / "data"), str(self.folder / "out"), False, True)
             except KeyboardInterrupt:
@@ -94,7 +96,8 @@ class BenchmarkTests(unittest.TestCase):
     def test_a_setup_failure_is_saved_before_the_next_attempt(self):
         with patch.dict(bench.TASKS, {"1": {"name": "fake", "verify": None, "reset": Mock(
                 side_effect=[RuntimeError("no window"), KeyboardInterrupt])}}), \
-                patch.object(bench, "ask_for_key"), patch.object(bench, "require_accessibility_permission"):
+                patch.object(bench, "ask_for_key"), patch.object(bench, "require_accessibility_permission"), \
+                patch.object(bench, "keep_awake"), patch.object(bench, "screen_locked", return_value=False):
             with self.assertRaises(KeyboardInterrupt):
                 bench.main(["1"], 2, "fake", 5, str(self.folder / "data"), str(self.folder / "out"), False, True)
         rows = json.loads(next(self.folder.glob("out/*/bench_task1.json")).read_text())
@@ -118,6 +121,30 @@ class BenchmarkTests(unittest.TestCase):
 
         rows, _ = self.run_main(lambda ctx, result: {"ok": False, "why": ""}, agent, count=1)
         self.assertFalse(rows[0]["false_done"])
+
+    def test_a_run_behind_the_lock_screen_is_not_measured_and_stops_the_benchmark(self):
+        event = {"from": "Finder", "to": "loginwindow"}
+        for focus_data in ({"at_start": {"active app": "loginwindow"}},
+                           {"at_start": {"active app": "Finder"}, "front_to_other": [event]}):
+            async def agent(*_args, **_kwargs):
+                return {**agent_result(), "focus_attribution": focus_data}
+
+            self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            with redirect_stdout(StringIO()) as shown:
+                rows, cleaned = self.run_main(lambda ctx, result: {"ok": True, "why": ""}, agent, count=3)
+            self.assertEqual([row["screen_locked"] for row in rows], [True])
+            cleaned.assert_called_once()
+            self.assertIn("no measured runs", shown.getvalue())
+            self.assertIn("STOPPED: the screen was locked", shown.getvalue())
+            self.assertIn("--task 1 ", shown.getvalue())
+
+    def test_no_run_starts_while_the_screen_is_locked(self):
+        self.screen_locked.return_value = True
+        agent = Mock()
+        rows, cleaned = self.run_main(Mock(), agent)
+        self.assertEqual(rows, [])
+        agent.assert_not_called()
+        cleaned.assert_not_called()
 
     def test_every_task_gets_enough_tool_calls_for_the_longest_one(self):
         seen = []

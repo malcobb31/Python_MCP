@@ -32,6 +32,7 @@ from Quartz import (
     CGEventSetFlags,
     CGEventKeyboardSetUnicodeString,
     CGEventPost,
+    CGSessionCopyCurrentDictionary,
     kCGHIDEventTap,
 )
 
@@ -987,6 +988,26 @@ def is_daily_cap(row):
     return is_rate_limited(row) and "free-models-per-day" in str(row.get("error"))
 
 
+def keep_awake():
+    """Stop the display from sleeping, which would lock the screen. macOS ends this when the benchmark exits."""
+    subprocess.Popen(["/usr/bin/caffeinate", "-d", "-i", "-w", str(os.getpid())])
+
+
+def screen_locked():
+    session = CGSessionCopyCurrentDictionary()
+    return session is None or bool(session.get("CGSSessionScreenIsLocked"))
+
+
+def locked_during(row):
+    """The lock screen was in front at some point. It hides every window, so the run measures nothing."""
+    focus = row.get("focus_attribution") or {}
+    apps = list((focus.get("at_start") or {}).values())
+    for group in ("front_to_target", "front_to_other", "front_restored"):
+        for event in focus.get(group) or []:
+            apps += [event["from"], event["to"]]
+    return "loginwindow" in apps
+
+
 def acted(row):
     """The agent used a tool that can change something, so its effects must be reported."""
     return any(name not in READ_ONLY_TOOLS for name in row.get("calls") or [])
@@ -1024,7 +1045,8 @@ def confirm_start(task_ids, count, assume_yes):
         f"Tasks: {names}; {count} run(s) each.",
         "1. Save your TextEdit work. Setup closes ALL documents WITHOUT saving and quits TextEdit.",
         "2. Finish any Finder rename and close any Finder error dialog.",
-        "3. After you press Enter, do not touch the keyboard or mouse until you see FINISHED",
+        "3. Plug in the charger and keep the lid open. The benchmark keeps the screen awake.",
+        "4. After you press Enter, do not touch the keyboard or mouse until you see FINISHED",
         "   or STOPPED. Windows will open and close by themselves.",
     ])
     if assume_yes or not sys.stdin.isatty():
@@ -1037,6 +1059,8 @@ def confirm_start(task_ids, count, assume_yes):
 
 def summarize(task_id, rows, requested, model, timeout):
     setup_ok = [row for row in rows if not row.get("setup_failed")]
+    locked = sum(bool(row.get("screen_locked")) for row in setup_ok)
+    setup_ok = [row for row in setup_ok if not row.get("screen_locked")]
     valid = [row for row in setup_ok if not is_rate_limited(row)]
     cut_off = sum(is_rate_limited(row) and acted(row) for row in setup_ok)
     rate_limited = len(setup_ok) - len(valid) - cut_off
@@ -1044,7 +1068,7 @@ def summarize(task_id, rows, requested, model, timeout):
     setup_failures = sum(bool(row.get("setup_failed")) for row in rows)
     if not valid:
         print(f"TASK {task_id} {name}: no measured runs; rate_limited_not_measured={rate_limited}; "
-              f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}")
+              f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}; screen_locked={locked}")
         print_runs(rows)
         return
     durations = [row["elapsed"] for row in valid if "elapsed" in row]
@@ -1063,7 +1087,7 @@ def summarize(task_id, rows, requested, model, timeout):
         f"focus_moves={focus_runs}/{len(valid)}; cursor_moves={mouse_runs}/{len(valid)}; "
         f"p50={p50}; p95={p95} nearest-rank (N={len(durations)}); "
         f"harness_errors={harness_errors}/{len(valid)}; rate_limited_not_measured={rate_limited}; "
-        f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}; "
+        f"cut_off_after_acting={cut_off}; setup_failed={setup_failures}; screen_locked={locked}; "
         f"requested={requested}; timeout={timeout}s; model={model}"
     )
     print_runs(rows)
@@ -1073,6 +1097,9 @@ def print_runs(rows):
     for index, row in enumerate(rows, 1):
         if row.get("setup_failed"):
             print(f"run {index}: setup failed: {row.get('error')}")
+        elif row.get("screen_locked"):
+            print(f"run {index}: NOT MEASURED (the screen was locked); "
+                  f"verifier={str(row.get('why')).replace(chr(10), ' ')[:180]}")
         elif is_rate_limited(row):
             label = ("CUT OFF AFTER ACTING (rate limit; check what it changed)" if acted(row)
                      else "NOT MEASURED (rate limit before any action)")
@@ -1218,12 +1245,17 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
     print(f"Results directory: {output_dir}")
     print(f"Timeout is {timeout}s per prompt-to-end run; fixture setup is outside the timer.")
     remaining = []
+    locked = False
+    keep_awake()
 
     for position, task_id in enumerate(task_ids):
         task = TASKS[task_id]
         rows = []
         output = output_dir / f"bench_task{task_id}.json"
         for index in range(count):
+            if screen_locked():
+                locked, remaining = True, list(task_ids[position:])
+                break
             if verbose:
                 print(f"\n===== TASK {task_id} ({task['name']}) RUN {index + 1}/{count} =====", flush=True)
             else:
@@ -1273,7 +1305,9 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                 except Exception as error:
                     print(f"Cleanup after task {task_id} was incomplete: {error!r}", flush=True)
                 save_rows(output, rows)
-            if is_daily_cap(rows[-1]):
+            if locked_during(rows[-1]) or screen_locked():
+                rows[-1]["screen_locked"] = locked = True
+            if locked or is_daily_cap(rows[-1]):
                 remaining = list(task_ids[position:])
                 break
 
@@ -1286,12 +1320,18 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
     if remaining:
         command = ["python", "bench.py", "--task", ",".join(remaining), "--n", str(count),
                    "--timeout", str(timeout), "--model", model]
+        resume = ["Then run this to continue with the tasks that are left:", "   " + shlex.join(command)]
+        if locked:
+            show_box("STOPPED: the screen was locked", [
+                "Apps cannot be tested behind the lock screen. Unlock the Mac, plug in the charger and keep the lid open.",
+                *resume,
+            ])
+            return
         show_box("STOPPED: today's free OpenRouter requests are used up", [
             "You can use the keyboard and mouse again.",
             "1. Add credits at https://openrouter.ai/settings/credits, or wait for the daily reset",
             "   (reported as midnight UTC, 5:30 am in India).",
-            "2. Then run this to continue with the tasks that are left:",
-            "   " + shlex.join(command),
+            *resume,
         ])
     else:
         show_box("FINISHED: you can use the keyboard and mouse again", [f"Results: {output_dir}"])

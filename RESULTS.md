@@ -1,7 +1,38 @@
 # Benchmark results
 
-**Status: incomplete.** A model (Nemotron) passed tasks 1, 2, 3 and 6 in every run, task 4 in 1 of 3, and task 5 in
-none: all three task 5 runs falsely said "done". Tasks 7 and 8 were not measured, because the benchmark's own setup failed.
+**Status: incomplete.** In the latest model run (Nemotron), tasks 1, 2, 6 and 7 passed 3/3 and task 8 2/3. The laptop
+locked itself during tasks 3, 4 and 5, so those need another run. No false "done" in this run.
+
+## Latest model run, partly behind the lock screen (14 December 2026, 22:47)
+
+Model: `nvidia/nemotron-3-ultra-550b-a55b:free` through OpenRouter. Timeout 480 seconds, at most 60 tool calls,
+three attempts per task. This is the first model run with `replace_text`.
+
+| Task | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves | p50 | p95 | Not measured |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1. Read value | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 10.32s | 13.58s | |
+| 2. Rename item | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 71.44s | 93.56s | |
+| 3. Create and save | 1 | 1/1 | 0/1 | 0/1 | 0/1 | 0/1 | 111.82s | 111.82s | 1 locked, 1 setup failed |
+| 4. Move files | 0 | - | - | - | - | - | - | - | 3 locked |
+| 5. Edit a copy | 0 | - | - | - | - | - | - | - | 3 locked |
+| 6. Unsaved-changes dialog | 3 | 3/3 | 0/3 | 0/3 | 1/3 | 1/3 | 85.51s | 88.78s | |
+| 7. Safari to TextEdit | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 66.07s | 98.93s | |
+| 8. Background work | 3 | **2/3** | 0/3 | 0/3 | 1/3 | 0/3 | 106.18s | 137.62s | |
+| **All measured** | **16** | **15/16** | **0/16** | **0/16** | **2/16** | **1/16** | | | **7 locked, 1 setup failed** |
+
+- **Locked screen.** On battery the Mac turned its display off after 2 minutes and locked. Apps show no windows behind
+  the lock screen. Every run in which the lock screen appeared is left out, whatever its result: six failed (one by
+  timeout, one by a model provider error) and one, the third of task 5, passed. None of the
+  failed ones claimed to be done. The benchmark now keeps the screen awake, and stops if it locks anyway.
+- **Front-app changes: cause not proven.** The person touched the mouse and keyboard to keep the Mac awake. In one
+  run of task 8 the front app changed to VS Code and Chrome, which the agent never used, while it was waiting for the
+  model. In one run of task 6 the topmost window changed from TextEdit to Chrome and VS Code during the agent's
+  `press_key`, and TextEdit became the active app 7 seconds later, between actions; the cursor moved in that run
+  too. Both fit the person's input, but the agent is not ruled out for task 6. Both runs are counted as measured.
+- **Task 8's failure** is the run described above. The copy was correct and the original unchanged, but Notes was no longer in
+  front, so the simulated typing stopped (0 of 16 characters) rather than type into another app.
+- **Task 5** passed in the one run where the screen was unlocked 3 seconds after the start. The model used
+  `replace_text` and the final newline was kept. One run, not counted above, is not enough to call it fixed.
 
 ## Model run of all tasks (14 December 2026, 21:53)
 

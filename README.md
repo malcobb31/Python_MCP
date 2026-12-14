@@ -84,7 +84,8 @@ The benchmark creates synthetic files in a temporary folder and drives Finder, T
 and Notes. Close your own TextEdit documents first: **setup closes all of them without saving and
 quits TextEdit before each attempt.**
 Leave the keyboard and mouse alone while it runs, because your input counts as focus or cursor
-movement.
+movement. Plug in the charger and keep the lid open: the benchmark keeps the screen awake, and it stops with a resume
+command if the screen locks anyway, because apps show no windows behind the lock screen.
 
 ```sh
 python bench.py --task all --n 3 --timeout 480 --model "openrouter/free"
