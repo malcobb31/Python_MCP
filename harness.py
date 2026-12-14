@@ -25,7 +25,7 @@ SYSTEM = (
     "If the observation says window identity is unavailable, stop and report that the task is blocked; "
     "do not keep retrying actions. "
     "Use focus(id) and confirm verdict: verified before type_text. set_text writes directly to the "
-    "named accessibility element. Keyboard shortcuts are posted to the app process. "
+    "named accessibility element; to change only part of a text, use replace_text. Keyboard shortcuts are posted to the app process. "
     "For press_key, modifiers are a string joined with '+', such as 'cmd+shift'; never write "
     "'cmd shift'. Do not repeat a shortcut after delivered-unverified; inspect the current tree "
     "and stop if its effect is still unclear. While a popover or sheet is open, work only inside it: "

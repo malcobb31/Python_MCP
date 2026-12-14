@@ -97,7 +97,8 @@ process/window checks, and safe rejection implemented. M4 process-targeted input
 front-app/mouse sampling implemented. M5 MCP server implemented with the official `mcp` SDK. M6
 live harness implemented. M7 all eight benchmark scenarios, resets, independent verifiers, and
 statistics implemented. M8 README, design note, and results report written. With a fixed script instead
-of a model all eight tasks pass 3/3; no model has run the current code. A full eight-task model benchmark is still needed (see `RESULTS.md`).
+of a model all eight tasks pass 3/3. With a model (Nemotron): tasks 1, 2, 3 and 6 pass 3/3,
+task 4 1/3, task 5 0/3 (3 false "done"); tasks 7 and 8 still need a model run (see `RESULTS.md`).
 
 ## Current state (UPDATE THIS after each milestone)
 - Implemented: observation, role/label fingerprints, strong/weak target checks, snapshot-scoped
@@ -147,7 +148,14 @@ of a model all eight tasks pass 3/3; no model has run the current code. A full e
   selected). It is compared before acting, so a list scrolled since the last look is a changed window. If the rows do
   not add up, the whole list is shown. REJECTED: scroll-wheel events via CGEventPostToPid, 0/4 on a background
   Finder window; `scroll` sets the AXVerticalScrollBar value instead.
-- Open questions: no model has run the current code. One unexplained front-app change in task 2 (see `RESULTS.md`).
+- NSWorkspace's app list never shows an app launched after the process started: use `bench.running_pid` (pgrep) in setup.
+  `server._find_pid` still uses NSWorkspace, so an app relaunched while the server runs may not be found.
+- A cold Safari opens a Start Page in front and reorders windows only while it is the active app.
+- `bench.MAX_TOOL_CALLS` (60) is what the benchmark uses; the harness default does not apply there.
+- `replace_text(id, old, new)` was added after task 5 failed 0/3 (the model retyped the text and lost the final newline).
+  No model has used it yet.
+- Open questions: task 4 with 60 calls and tasks 7 and 8 have no model run yet. Task 5: the model drops the final
+  newline when it rewrites the whole text with `set_text`. One unexplained front-app change in task 2 (see `RESULTS.md`).
   The EVALUATION.md grading criteria were not provided.
 
 ## Definition of done for any change

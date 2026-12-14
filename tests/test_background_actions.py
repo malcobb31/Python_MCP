@@ -315,5 +315,46 @@ class BackgroundActionTests(unittest.TestCase):
             self.assertIsNone(check())
 
 
+    def replace(self, text, old, new, live_text=None):
+        """Call replace_text on a text area. Returns (answer, value written or None)."""
+        area = Element("text", "AXTextArea", AXValue=text)
+        snaps = [self.tree(1, area)]
+        written = []
+
+        def set_value(handle, _id, value):
+            written.append(value)
+            handle.attributes["AXValue"] = value
+            return True
+
+        def run(_pid, _id, snap, deliver, field, wanted):
+            if live_text is not None:
+                area.attributes["AXValue"] = live_text
+            delivered = deliver(area)
+            self.assertEqual(field, "value")
+            return {"verdict": "verified" if delivered and area.attributes["AXValue"] == wanted else
+                    "delivered-unverified", "delivered": delivered, "settled": True}
+
+        with patch.dict(server._state, {"pid": 570, "app": "TextEdit", "snap": snaps[0]}), \
+                patch.object(server, "run_action", run), patch.object(server.act, "set_value", set_value):
+            return server.replace_text(snaps[0].nodes[1].id, old, new), (written or [None])[0]
+
+    def test_replace_text_keeps_everything_else_even_in_long_text(self):
+        text = "x" * 500 + "\nSTATUS: PENDING\nend\n"
+        answer, written = self.replace(text, "PENDING", "APPROVED")
+        self.assertIn("verdict: verified", answer)
+        self.assertEqual(written, "x" * 500 + "\nSTATUS: APPROVED\nend\n")
+
+    def test_replace_text_refuses_to_guess(self):
+        for text, old, new in (("a b a", "a", "c"), ("a b", "z", "c"), ("aaa", "aa", "c"), ("a", "", "c"), ("a", "a", "a")):
+            answer, written = self.replace(text, old, new)
+            self.assertIn("REJECTED", answer)
+            self.assertIsNone(written)
+
+    def test_replace_text_never_overwrites_an_edit_made_since_it_looked(self):
+        answer, written = self.replace("one two", "two", "2", live_text="one two three")
+        self.assertIsNone(written)
+        self.assertNotIn("verdict: verified", answer)
+
+
 if __name__ == "__main__":
     unittest.main()

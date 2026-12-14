@@ -12,7 +12,7 @@ from ApplicationServices import (
     kAXFocusedWindowAttribute,
     kAXTitleAttribute,
 )
-from agent.pipeline import run_action, settle
+from agent.pipeline import full_value, run_action, settle
 from agent import act
 from agent.menu import opens_dialog, shortcut_items
 from agent.document import SavePanelCheck, saved_file_evidence
@@ -234,12 +234,40 @@ def press(element_id: str) -> str:
 
 @mcp.tool()
 def set_text(element_id: str, text: str) -> str:
-    """Replace the whole value of a text field by id."""
+    """Replace the WHOLE value of a text field by id. To change or add only part of a text, use replace_text."""
     snap, err = _need_snap()
     if err:
         return err
     return _format(run_action(_state["pid"], element_id, snap,
                               lambda handle: act.set_value(handle, element_id, text), "value", text))
+
+
+@mcp.tool()
+def replace_text(element_id: str, old: str, new: str) -> str:
+    """Change one part of a text and keep everything else exactly as it is, including line breaks.
+    old must occur exactly once in the element's full text, also in any part the tree shortens. To add
+    text, use a nearby piece as old and repeat it in new. Verified only if the whole text is as expected."""
+    snap, err = _need_snap()
+    if err:
+        return err
+    node = _node(snap, element_id)
+    before = None if node is None else full_value(snap, node)
+    if before is None:
+        return f"REJECTED: {element_id} has no readable text in the latest snapshot. Nothing was done."
+    if not old or old == new:
+        return "REJECTED: old must not be empty or the same as new. Nothing was done."
+    # Counts overlapping matches too: "aa" occurs twice in "aaa".
+    found = sum(before.startswith(old, i) for i in range(len(before)))
+    if found != 1:
+        return (f"REJECTED: old occurs {found} times in {element_id}; it must occur exactly once. Nothing was "
+                "done. Check the text, or include more of the text around it.")
+    wanted = before.replace(old, new)
+
+    def deliver(handle):
+        # The text may have changed since it was read; writing would then undo someone's edit.
+        return read_attr(handle, "AXValue") == before and act.set_value(handle, element_id, wanted)
+
+    return _format(run_action(_state["pid"], element_id, snap, deliver, "value", wanted))
 
 
 @mcp.tool()

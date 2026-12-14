@@ -1,8 +1,54 @@
 # Benchmark results
 
-**Status: incomplete.** No model has run the current code yet. With a model, tasks 1 and 2 passed and task 8
-failed, all on the version before the background fixes; tasks 3-7 have no completed model run. The full
-benchmark (eight tasks, several runs each, one model) still has to be run.
+**Status: incomplete.** A model (Nemotron) passed tasks 1, 2, 3 and 6 in every run, task 4 in 1 of 3, and task 5 in
+none: all three task 5 runs falsely said "done". Tasks 7 and 8 were not measured, because the benchmark's own setup failed.
+
+## Model run of all tasks (14 December 2026, 21:53)
+
+Model: `nvidia/nemotron-3-ultra-550b-a55b:free` through OpenRouter. Timeout 480 seconds, at most 30 tool calls,
+three attempts per task. The focus monitor and verifiers are independent of the model.
+
+| Task | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1. Read value | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 11.63s | 13.74s |
+| 2. Rename item | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 85.15s | 107.23s |
+| 3. Create and save | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 101.66s | 176.84s |
+| 4. Move files | 3 | **1/3** | 0/3 | 0/3 | 0/3 | 0/3 | 260.31s | 279.89s |
+| 5. Edit a copy | 3 | **0/3** | 0/3 | **3/3** | 0/3 | 0/3 | 135.81s | 155.80s |
+| 6. Unsaved-changes dialog | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 57.50s | 115.39s |
+| 7. Safari to TextEdit | 0 | 3 setup failures | - | - | - | - | - | - |
+| 8. Background work | 0 | 3 setup failures | - | - | - | - | - | - |
+| **All measured** | **18** | **13/18** | **0/18** | **3/18** | **0/18** | **0/18** | | |
+
+- **Task 5: a real failure, and the worst kind.** The model replaced the whole text with `set_text` and left out the
+  final newline, although the prompt says to preserve all other text. The result showed the old and the new text, but
+  it did not notice and said "done". `save` was verified correctly: the file did hold the window's text. The
+  original was never changed. The verifier stays strict. A `replace_text` tool, which keeps
+  the rest of a text exactly, was added after this run; no model has used it yet.
+- **Task 4: both failures ran out of tool calls** (30 of 30) with no file moved and no claim to be done. The
+  limit was meant to be 60, but `bench.py` passed a fixed 30. Fixed; whether the model then passes is untested.
+- **Tasks 7 and 8: setup failed when Safari and Notes were not already running.** Safari put a Start Page in
+  front of the benchmark's page, and setup could not see a Notes launched after the benchmark started. Both are
+  fixed: three cold-start setups and two scripted runs of each task worked. They still need a model run.
+
+## Earlier model run, cut off by the daily limit (14 December 2026, 21:05)
+
+Model: `nvidia/nemotron-3-ultra-550b-a55b:free` through OpenRouter. Timeout 240 seconds, three attempts planned per task.
+
+| Task | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1. Read value | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 12.82s | 16.42s |
+| 2. Rename item | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 73.10s | 107.79s |
+| 3. Create and save | 1 | 1/1 | 0/1 | 0/1 | 0/1 | 0/1 | 78.52s | 78.52s |
+| 4, 5, 6, 7, 8 | 0 | - | - | - | - | - | - | - |
+
+- **Cut off.** The second task 3 attempt hit the daily limit (HTTP 429) after 4 tool calls (29s). It had typed the
+  text but saved no file, and it made no claim to be done. It is not counted above. The third never started.
+- **Where the time goes.** In tasks 2 and 3 the tools took 7-8 seconds per run; the rest was nearly all waiting for the model.
+- **Refused actions.** Four calls were refused and nothing was sent. In task 2 the model twice used an ID from an
+  old snapshot. In task 3 the first `save` was refused in both attempts, because the window's or its icon's
+  title switched between "Untitled 3" and "Untitled 3.txt" after the model looked. In the three runs that were
+  not cut off, the model observed again and finished.
 
 ## Current code, without a model (14 December 2026)
 
@@ -24,7 +70,7 @@ benchmark passes.** The terminal was a full-screen VS Code window.
 One command ran all 24 attempts, with no setup failures and a 120-second timeout. One trial of
 task 4 just before it also passed (59.98s, with cursor movement). Only the default
 tool-call limit changed afterwards, from 25 to 60: task 4's script makes 43 calls, so a model could not have
-finished it under the old limit.
+finished it under the old limit. (That change did not reach `bench.py` until after the 21:53 model run.)
 
 Task 4 could not pass before. The agent sees at most 400 elements of a window, and the files to move were past
 that point in Finder's list. Long lists now show only the rows in view, and the agent scrolls to the rest.

@@ -63,7 +63,8 @@ The terminal shows each tool call and its result as the model works. Options:
 | `observe(app, title?)` | Read one window's tree and issue element IDs |
 | `select(element_id)` | Select a row in a Finder list |
 | `press(element_id)` | Press a button, checkbox or similar |
-| `set_text(element_id, text)` | Replace a text field's value |
+| `set_text(element_id, text)` | Replace a text field's whole value |
+| `replace_text(element_id, old, new)` | Change one part of a text and keep the rest exactly |
 | `focus(element_id)` | Give an element accessibility focus |
 | `type_text(element_id, text)` | Type into a focused element |
 | `press_key(element_id, key, modifiers?)` | Send a key, e.g. `key="s"`, `modifiers="cmd+shift"` |
@@ -86,7 +87,7 @@ Leave the keyboard and mouse alone while it runs, because your input counts as f
 movement.
 
 ```sh
-python bench.py --task all --n 3 --timeout 240 --model "openrouter/free"
+python bench.py --task all --n 3 --timeout 480 --model "openrouter/free"
 ```
 
 This runs 8 tasks three times each (24 runs). Task 4 spends about 60 seconds in tool calls alone. Use `--task 2` for one task or
@@ -109,8 +110,10 @@ also compares the model's reported number with the known correct value.
 The summary reports passes, timeouts, false "done" claims, front-app and cursor movement, and
 p50/p95 time with N. With N=3, p95 is the slowest run.
 
-Setup may bring apps to the front, then puts back the app that was in front before. Focus is
-measured only after setup finishes. Start the benchmark from a terminal, not from one of the apps
+**You will see windows move between runs.** That is the benchmark's setup and cleanup: they open fresh
+documents, may bring apps to the front, and then put back the app that was in front before. The agent itself must
+not change the front app. The screen prints `SETUP`, `AGENT WORKING` and `AGENT FINISHED`, and focus is
+measured for the whole time the agent works. Start the benchmark from a terminal, not from one of the apps
 it drives. Task 8 uses a script to type into Notes, not a live person. Tasks 3 and 7 start with a Finder
 window in front and with TextEdit's Save sheet already set to the output folder; your own last-used
 folder is put back afterwards.

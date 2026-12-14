@@ -119,6 +119,16 @@ class BenchmarkTests(unittest.TestCase):
         rows, _ = self.run_main(lambda ctx, result: {"ok": False, "why": ""}, agent, count=1)
         self.assertFalse(rows[0]["false_done"])
 
+    def test_every_task_gets_enough_tool_calls_for_the_longest_one(self):
+        seen = []
+
+        async def agent(_prompt, _model, max_steps, *_args, **_kwargs):
+            seen.append(max_steps)
+            return agent_result("Saved.")
+
+        self.run_main(lambda ctx, result: {"ok": True, "why": ""}, agent, count=1)
+        self.assertGreaterEqual(seen[0], 50)  # task 4's script makes 43 calls
+
     def test_doing_nothing_does_not_pass_the_close_dialog_task(self):
         path = self.folder / "d.txt"
         path.write_text("disk")
@@ -132,10 +142,10 @@ class BenchmarkTests(unittest.TestCase):
         note = lambda value: Mock(id=value, role="AXTextArea", value=value)
         for values, ready in ((["my own note"], False), (["Starting note", "my own note"], True)):
             nodes = [note(value) for value in values]
-            with self.subTest(values=values), patch.object(bench, "app_named"), patch.object(bench, "act") as act, \
+            with self.subTest(values=values), patch.object(bench, "act") as act, \
                     patch.object(bench.time, "sleep"), \
                     patch.object(bench, "observe_window", return_value=Mock(nodes=nodes, handles={v: v for v in values})):
-                self.assertEqual(bench.focus_note_body_and_move_caret(), ready)
+                self.assertEqual(bench.focus_note_body_and_move_caret(570), ready)
                 self.assertEqual([c.args[0] for c in act.focus.call_args_list], ["Starting note"] if ready else [])
 
     def test_one_switch_counts_once_and_each_signal_has_its_own_baseline(self):

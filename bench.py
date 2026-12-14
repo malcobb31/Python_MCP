@@ -37,12 +37,13 @@ from Quartz import (
 
 from agent import act
 from agent.focus import front_process_pid, pid_name, top_window_pid
-from agent.observe import AXFailure, AXUnavailable, ElementGone, observe_window, read_attr
+from agent.observe import AXFailure, AXUnavailable, ElementGone, NoWindow, observe_window, read_attr
 from agent.windows import on_visible_desktop
 from harness import run
 
 MODEL_DEFAULT = "openrouter/free"
 TIMEOUT_DEFAULT = 120
+MAX_TOOL_CALLS = 60  # task 4 needs about 43
 READ_ONLY_TOOLS = {"windows", "observe"}
 EXPECTED1 = "43827"
 SAFARI_PAGE = "mac-ax-shipment.html"
@@ -106,6 +107,24 @@ def osa(script, *args):
     if result.returncode:
         raise RuntimeError(f"osascript failed ({result.returncode}): {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def open_note_for_typing(note_id, timeout=30):
+    """Open the note with the caret in its body. Returns Notes' pid, or None.
+
+    Notes may be running with no window, and one that was not running takes a while to show the note.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        osa("on run argv\n tell application \"Notes\" to show note id (item 1 of argv)\nend run", note_id)
+        time.sleep(1.0)
+        pid = running_pid("Notes")
+        try:
+            if pid and focus_note_body_and_move_caret(pid):
+                return pid
+        except (NoWindow, ElementGone, AXFailure, AXUnavailable):
+            pass
+    return None
 
 
 def app_named(name):
@@ -189,12 +208,17 @@ def write_text(path, value):
     return path
 
 
+def running_pid(name):
+    """The app's pid, or None. NSWorkspace's list never shows an app launched after this process started."""
+    found = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout.split()
+    return int(found[0]) if found else None
+
+
 def textedit_pid():
-    """Ask the process table: macOS's own app list can be stale after a relaunch."""
-    found = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True).stdout.split()
-    if not found:
+    pid = running_pid("TextEdit")
+    if pid is None:
         raise RuntimeError("TextEdit is not running")
-    return int(found[0])
+    return pid
 
 
 def new_textedit_document(text=""):
@@ -386,18 +410,37 @@ def serve_folder(folder):
     return server
 
 
-def wait_for_safari_page(title, timeout=15):
+def wait_for_safari_page(title, url, timeout=30):
+    """Wait until the page at `url` is loaded and is Safari's front window.
+
+    A Safari that was not running also opens a Start Page in front of it, and Safari reorders its windows
+    only while it is the active app. Setup may bring apps forward; the agent never does.
+    """
+    osa('tell application "Safari" to activate')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if osa('tell application "Safari" to return name of front document') == title:
+        front = osa(
+            "on run argv\n"
+            " tell application \"Safari\"\n"
+            "  repeat with w in windows\n"
+            "   try\n"
+            "    if URL of current tab of w is (item 1 of argv) and index of w is not 1 then set index of w to 1\n"
+            "   end try\n"
+            "  end repeat\n"
+            "  return (URL of front document) & linefeed & (name of front document)\n"
+            " end tell\n"
+            "end run",
+            url,
+        )
+        if front == f"{url}\n{title}":
             return
         time.sleep(0.3)
-    raise RuntimeError(f"Safari did not load the page {title!r} within {timeout} seconds")
+    raise RuntimeError(f"Safari did not show the page {title!r} in front within {timeout} seconds")
 
 
 def close_safari_fixtures():
     """Close the benchmark's own Safari windows. Each run uses a new port, so match the page, not the port."""
-    if not app_named("Safari"):
+    if not running_pid("Safari"):
         return
     osa(
         "on run argv\n"
@@ -484,11 +527,8 @@ def create_note(name, body):
     return note_id
 
 
-def focus_note_body_and_move_caret():
-    app = app_named("Notes")
-    if not app:
-        return False
-    snap = observe_window(app.processIdentifier())
+def focus_note_body_and_move_caret(pid):
+    snap = observe_window(pid)
     candidates = [n for n in snap.nodes
                   if n.role in ("AXTextArea", "AXTextView", "AXWebArea")
                   and n.value and "Starting note" in n.value]
@@ -498,7 +538,6 @@ def focus_note_body_and_move_caret():
     target = candidates[0]
     if not act.focus(snap.handles[target.id], target.id):
         return False
-    pid = app.processIdentifier()
     # Setup-only events put the Notes caret after its existing body before restoring the user's app.
     act.press_key(pid, "down", ("cmd",))
     act.press_key(pid, "return")
@@ -806,7 +845,7 @@ def task7_reset(root):
             "end run",
             source_url,
         )
-        wait_for_safari_page("Shipment")
+        wait_for_safari_page("Shipment", source_url)
         undo.callback(close_bench_finder_windows)
         quit_textedit()
         preset_save_folder(folder, undo)
@@ -862,12 +901,8 @@ def task8_reset(root):
         open_textedit_file(document)
         note_id = create_note("Mac AX benchmark user typing", "Starting note")
         undo.callback(remove_note, note_id)
-        # Notes may be running with no window; typing needs the note open in one.
-        osa("on run argv\n tell application \"Notes\" to show note id (item 1 of argv)\nend run", note_id)
-        time.sleep(1.0)
-        notes_app = app_named("Notes")
-        notes_pid = notes_app.processIdentifier() if notes_app else None
-        if not notes_pid or not focus_note_body_and_move_caret():
+        notes_pid = open_note_for_typing(note_id)
+        if not notes_pid:
             raise RuntimeError("the Notes text area could not be focused, so nobody could type in it")
         # The person works in Notes, so Notes stays in front during the run.
         if not restore_front(notes_pid):
@@ -900,7 +935,7 @@ def task8_verify(ctx, result):
     mouse_stayed = not focus_report.get("mouse_moved", False)
     tool_results = result.get("tool_results", [])
     agent_saw_change = any(
-        item["tool"] in ("set_text", "type_text") and "AGENT_CHANGE=ok" in item["text"]
+        item["tool"] in ("set_text", "replace_text", "type_text") and "AGENT_CHANGE=ok" in item["text"]
         for item in tool_results
     )
     outcome = target_ok and original_ok and person_input_ok and front_stayed and mouse_stayed and agent_saw_change
@@ -1081,7 +1116,7 @@ def measure(task_id, context, model, timeout, log_path, verbose):
         def during_tool(name, args, ctx=context):
             nonlocal typing_thread
             if typing_thread is None and name in {
-                "focus", "set_text", "type_text", "press_key", "save", "press", "scroll"
+                "focus", "set_text", "replace_text", "type_text", "press_key", "save", "press", "scroll"
             }:
                 if ctx.get("notes_pid"):
                     typing_thread = threading.Thread(
@@ -1102,7 +1137,7 @@ def measure(task_id, context, model, timeout, log_path, verbose):
                 log_file = output.enter_context(open(log_path, "a", encoding="utf-8"))
                 output.enter_context(redirect_stderr(log_file))
             agent_result = asyncio.run(run(
-                context["prompt"], model, 30, timeout,
+                context["prompt"], model, MAX_TOOL_CALLS, timeout,
                 during_tool=during_tool,
             ))
     except Exception as error:
@@ -1193,6 +1228,7 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                 print(f"\n===== TASK {task_id} ({task['name']}) RUN {index + 1}/{count} =====", flush=True)
             else:
                 print(f"Task {task_id} attempt {index + 1}/{count} (timeout={timeout}s)", flush=True)
+                print("  SETUP: the benchmark opens windows, so the front app will change", flush=True)
             try:
                 with ExitStack() as silence:
                     if not verbose:
@@ -1221,9 +1257,15 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                     break
                 continue
 
+            if not verbose:
+                print(f"  AGENT WORKING: {pid_name(front_process_pid())} should stay in front, "
+                      "and the cursor should not move", flush=True)
             try:
                 rows.append(measure(task_id, context, model, timeout,
                                     output_dir / f"server_task{task_id}_run{index + 1}.log", verbose))
+                if not verbose:
+                    print(f"  AGENT FINISHED: front-app changes {rows[-1].get('focus_moves', 'unknown')}, cursor moves "
+                          f"{rows[-1].get('mouse_moves', 'unknown')}. CLEANUP: windows will move again", flush=True)
             finally:
                 # Also on Ctrl+C: close fixture windows, delete the note, restore settings and the front app.
                 try:

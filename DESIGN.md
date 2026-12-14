@@ -19,7 +19,8 @@ whole prior tree as no longer observable and asks the model to observe again.
 ## How an action is judged
 
 An AX success code or posted event is only delivery evidence. `set_text` is verified only when the
-target value changes to the requested value. `focus` is verified only when the accessibility
+target value changes to the requested value. `replace_text` changes one part that must occur exactly once, and is
+verified only when the whole text is as expected; a model that retyped a whole document had dropped its last line break. `focus` is verified only when the accessibility
 focused state becomes true. `select` is verified only when the same row becomes
 selected. `scroll` is verified only when the scroll bar's value has moved the right way. Clicks and keys are always reported as `delivered-unverified`, with the tree diff,
 because a change alone does not prove the intended effect. `save` is verified only when the window's own

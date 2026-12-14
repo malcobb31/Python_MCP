@@ -236,7 +236,7 @@ def _observe_same_window(pid, live):
     return current
 
 
-def _full_value(snap, node):
+def full_value(snap, node):
     """The whole text value of a node; node.value is shortened for display. None when it has no text."""
     try:
         value = read_attr(snap.handles[node.id], "AXValue")
@@ -267,7 +267,7 @@ def _target_holds(live, live_id, after, field, expected_new, typed, old_text, ti
         return getattr(same[0], field) == expected_new
     deadline = time.monotonic() + timeout
     while True:  # typed keys can still be arriving when the window first looks settled
-        text = _full_value(after, same[0])
+        text = full_value(after, same[0])
         if (text == expected_new) if typed is None else _is_insertion(old_text, text, typed):
             return True
         if time.monotonic() >= deadline:
@@ -459,7 +459,7 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
                 problem = "a popover or sheet opened while preparing"
         if problem:
             return _rejected(f"REJECTED: {problem}. The action was not sent. Observe again.")
-    old_text = _full_value(live, node) if typed is not None else None
+    old_text = full_value(live, node) if typed is not None else None
     windows_before = _app_windows(pid) if ready is not None else None
     try:
         delivered = act(live.handles[live_id])
