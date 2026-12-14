@@ -19,25 +19,21 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import objc
 from AppKit import NSApplicationActivateIgnoringOtherApps, NSRunningApplication
-from Foundation import NSURL
+from Foundation import NSBundle, NSURL
 from ApplicationServices import (
     AXIsProcessTrusted,
     AXIsProcessTrustedWithOptions,
     kAXTrustedCheckOptionPrompt,
 )
 from Quartz import (
-    CGDisplayBounds,
     CGEventCreateKeyboardEvent,
     CGEventSetFlags,
     CGEventKeyboardSetUnicodeString,
     CGEventPost,
-    CGGetActiveDisplayList,
     CGSessionCopyCurrentDictionary,
-    CGWindowListCopyWindowInfo,
     kCGHIDEventTap,
-    kCGNullWindowID,
-    kCGWindowListOptionOnScreenOnly,
 )
 
 from agent import act
@@ -49,6 +45,7 @@ from scripted_agent import SCRIPTED
 
 MODEL_DEFAULT = "openrouter/free"
 TIMEOUT_DEFAULT = 120
+FULL_SCREEN_SPACE = 4  # what macOS calls the type of a desktop that holds one full-screen app; a normal one is 0
 MAX_TOOL_CALLS = 60  # task 4 needs about 43
 READ_ONLY_TOOLS = {"windows", "observe", "read_text"}
 EXPECTED1 = "43827"
@@ -218,14 +215,25 @@ def textedit_pid():
     return pid
 
 
+def _displays():
+    """Each display with its desktops, from a private read-only SkyLight call. Public API does not tell them apart."""
+    api = {}
+    objc.loadBundleFunctions(NSBundle.bundleWithPath_("/System/Library/PrivateFrameworks/SkyLight.framework"), api,
+                             [("SLSMainConnectionID", b"i"), ("SLSCopyManagedDisplaySpaces", b"@i")])
+    return api["SLSCopyManagedDisplaySpaces"](api["SLSMainConnectionID"]())
+
+
 def full_screen_app():
-    """Name of the app whose window covers a whole display, or None."""
-    screens = [CGDisplayBounds(display) for display in CGGetActiveDisplayList(16, None, None)[1]]
-    screens = [(box.origin.x, box.origin.y, box.size.width, box.size.height) for box in screens]
-    for window in CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) or ():
-        box = window.get("kCGWindowBounds") or {}
-        if window.get("kCGWindowLayer") == 0 and tuple(box.get(k) for k in ("X", "Y", "Width", "Height")) in screens:
-            return str(window.get("kCGWindowOwnerName"))
+    """Name of the app that a display shows in full screen, or None.
+
+    Window sizes do not answer this: Chrome in full screen has several windows, none as large as the display.
+    """
+    for display in _displays():
+        current = display["Current Space"]["id64"]
+        for space in display["Spaces"]:
+            if space["id64"] == current and space["type"] == FULL_SCREEN_SPACE:
+                owner = space.get("pid")  # a list when two apps share the screen
+                return pid_name(owner if isinstance(owner, int) else front_process_pid())
     return None
 
 
@@ -248,13 +256,15 @@ def wait_for_desktop(timeout=120):
         "This task saves a NEW document. macOS allows that in the background only while the document's",
         "window is on the desktop you are looking at. It may be covered by your other windows.",
         "Swiping to another desktop is not enough: work in a normal window there, for example this one.",
+        "Stay on that desktop, without full screen, until the task is finished.",
         f"Waiting up to {timeout} seconds ...",
     ])
     print("\a", end="", flush=True)
     deadline = time.monotonic() + timeout
-    while not working_on_desktop() and time.monotonic() < deadline:
+    steady = 0
+    while steady < 4 and time.monotonic() < deadline:  # 1.5 s without a break: a swipe past the desktop is not enough
+        steady = steady + 1 if working_on_desktop() else 0
         time.sleep(0.5)
-    time.sleep(1.5)  # the desktop slides into view
 
 
 def launch_in_background(app, *arguments):
@@ -370,6 +380,24 @@ def quit_textedit(timeout=10.0):
         time.sleep(0.2)
 
 
+def finish_run(context):
+    """Close the TextEdit that setup started, then undo the setup.
+
+    A run that fails before saving leaves a draft open, and a later session could not tell it from the person's own.
+    Every step is tried, and a problem is reported but never hides the run's result.
+    """
+    for step in (quit_own_textedit, context.get("cleanup", ExitStack()).close):
+        try:
+            step()
+        except Exception as problem:
+            print(f"Cleanup was incomplete: {problem}", flush=True)
+
+
+def quit_own_textedit():
+    if running_pid("TextEdit") in _own_textedit:
+        quit_textedit()
+
+
 def preset_save_folder(folder, undo):
     """Make TextEdit's next Save sheet start in `folder`, as if the person had last saved there.
 
@@ -475,9 +503,10 @@ def open_safari_page(title, url, timeout=30):
     )
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        # "character id 9" is a tab character. Safari's dictionary takes the word "tab" to mean a browser tab.
         pages = osa(
             'tell application "Safari"\n set found to ""\n repeat with w in windows\n  try\n'
-            '   set found to found & (URL of current tab of w) & tab & (name of current tab of w) & linefeed\n'
+            '   set found to found & (URL of current tab of w) & (character id 9) & (name of current tab of w) & linefeed\n'
             '  end try\n end repeat\n return found\nend tell')
         if f"{url}\t{title}" in pages.splitlines():
             return
@@ -1345,6 +1374,8 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                 print(f"  AGENT WORKING: {pid_name(front_process_pid())} should stay in front, "
                       "and the cursor should not move", flush=True)
             try:
+                if task.get("needs_desktop"):
+                    wait_for_desktop()  # the person may have switched during setup
                 rows.append(measure(task_id, task, context, model, timeout,
                                     output_dir / f"server_task{task_id}_run{index + 1}.log", verbose))
                 if not verbose:
@@ -1354,10 +1385,7 @@ def main(task_ids, count, model, timeout, data_dir, results_dir, verbose=False, 
                     print_files(rows[-1])
             finally:
                 # Also on Ctrl+C: close fixture windows, delete the note, restore settings and the front app.
-                try:
-                    context.get("cleanup", ExitStack()).close()
-                except Exception as error:
-                    print(f"Cleanup after task {task_id} was incomplete: {error!r}", flush=True)
+                finish_run(context)
                 save_rows(output, rows)
             if locked_during(rows[-1]) or screen_locked():
                 rows[-1]["screen_locked"] = locked = True

@@ -12,7 +12,6 @@ import json
 import sys
 import termios
 import time
-from contextlib import ExitStack
 from pathlib import Path
 
 import bench
@@ -160,21 +159,21 @@ def run_task(task_id, model, timeout, folder):
         context = task["reset"](folder, **({"live": True} if task_id == "8" else {}))
     except Exception as problem:
         print(f"NOT RUN: {problem}", flush=True)
+        bench.finish_run({})
         return True
     row = None
     try:
         if task_id == "8":
             wait_for_typing(context)
+        if task.get("needs_desktop"):
+            bench.wait_for_desktop()  # the person may have switched during setup
         print(f"THE AGENT IS WORKING. In front: {pid_name(bench.front_process_pid())}\n", flush=True)
         row = bench.measure(task_id, task, context, model, timeout, folder / f"server_task{task_id}.log",
                             verbose=False, live=True, approver=ask_on_terminal)
     except KeyboardInterrupt:
         print("\nSTOPPED by you.", flush=True)
     finally:
-        try:
-            context.get("cleanup", ExitStack()).close()
-        except Exception as problem:
-            print(f"Cleanup was incomplete: {problem}", flush=True)
+        bench.finish_run(context)
     if row is None:
         return True
     lines = describe(task_id, row)

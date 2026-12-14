@@ -56,6 +56,7 @@ Everything is kept in `demo_runs/mac_ax_bench_<time>/`, with a `report.md` you c
 | `a` | All eight tasks, with a pause after each |
 
 Tasks 3 and 7 save a **new** document. For these, leave full screen first (Ctrl+Cmd+F); the screen asks you to.
+Stay on that desktop until the task is finished: if you swipe to a full-screen app, the save is refused.
 Task 4 uses the clipboard, so do not copy or paste while it runs.
 
 A rehearsal proves that the tools work, not that a model is good. Do not report it as a result.

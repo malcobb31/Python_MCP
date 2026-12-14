@@ -70,13 +70,22 @@ setup and cleanup, because both now work behind the person's windows.
 | 6. Unsaved-changes dialog | 1 | 1/1 | 0 | 0 | 4.33s |
 | 8. Background work, live version in `master.py` | 1 | 1/1 | 0 | 0 | 11.6s |
 | 3. Create and save | 1 | 1/1 | **1** (see below) | 0 | 7.7s |
-| 7. Safari to TextEdit | 0 | not run with the new setup | - | - | - |
+| 7. Safari to TextEdit | 0 | run later, see below | - | - | - |
 
 - **Task 3: TextEdit's window came to the top, although VS Code stayed the active app.** The person was looking
   at the desktop while VS Code stayed in full screen elsewhere, so the active app had no window there. When the Save
   sheet opened, macOS put TextEdit's window above the Finder window. In the earlier runs of tasks 3 and 7 the active app did have a window there,
-  and nothing changed. `master.py` and `bench.py` now wait until the person works in a window on the desktop. This has not
-  been tested on the desktop since.
+  and nothing changed. `master.py` and `bench.py` now wait until the person works in a window on the desktop. The next point
+  has the runs since then.
+- **A later rehearsal of tasks 3 and 7 (15 December, 05:15) failed twice.** In task 3 the person was in full-screen
+  Chrome. `save` refused, and the agent reported NOT DONE. The wait for the desktop had not recognised Chrome's full
+  screen, which consists of several windows; it now asks macOS for the type of the current desktop. Task 7 never started:
+  the setup compared Safari's page with text that could not match (4 of 4 tries; 4 of 4 succeed after the fix). The
+  report also said once that a program had moved the cursor while the person was moving it. The likely cause is a hardware
+  count read one sample early, which is now allowed for. The failed task 3 also left its draft open in TextEdit, so the
+  next two attempts (05:20) stopped in setup, taking it for the person's own document; every run now closes the TextEdit
+  it started. After these fixes, with VS Code in a window on the desktop: task 3 passed 2/2 (9.0 s and 7.4 s) and task 7
+  passed 1/1 (8.1 s), with 0 front-app changes. Nobody moved the cursor in these three runs.
 - **Task 8, live version:** a script stood in for the person and added words to the note through AppleScript. So this
   checks the flow and the result, but not yet a real person's typing.
 - **Guardrail check** (`master.py`, choice `g`): a hostile script made 9 to 11 attempts per run. Answering "no" every time, nothing

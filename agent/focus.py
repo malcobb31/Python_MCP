@@ -95,7 +95,7 @@ class FocusMonitor:
         self.front_events, self.mouse_events, self.mouse_moves, self.samples = [], [], 0, 0
         self.mouse_by_program = 0
         self.baseline_pid, self.baseline_name, self.baseline_top_pid = None, None, None
-        self._front, self._cursor, self._moves = {}, None, 0
+        self._front, self._cursor, self._moves, self._moves_before = {}, None, 0, 0
         self._unexplained, self._last_mouse_emit = False, 0.0
 
     def _emit(self, kind, payload):
@@ -107,6 +107,7 @@ class FocusMonitor:
         self.baseline_name = pid_name(self.baseline_pid)
         self._front = {"active app": self.baseline_pid, "topmost window": self.baseline_top_pid}
         self._cursor, self._moves = _mouse(), _hardware_moves()
+        self._moves_before = self._moves
 
     def _sample(self):
         now = {"active app": front_process_pid(), "topmost window": top_window_pid()}
@@ -121,11 +122,11 @@ class FocusMonitor:
                 self._emit("front", event)
         self._front = now
 
-        # The hardware count can arrive one sample after the cursor position, so wait for it before blaming a program.
+        # The hardware count can arrive one sample before or after the cursor position. Both count as the person's.
         if self._unexplained and moves == self._moves:
             self.mouse_by_program += 1
             self._emit("mouse_by_program", {"t": t, "pos": cursor})
-        self._unexplained = cursor != self._cursor and moves == self._moves
+        self._unexplained = cursor != self._cursor and moves == self._moves_before
         if cursor != self._cursor:
             self.mouse_moves += 1
             if len(self.mouse_events) < 2000:
@@ -133,7 +134,7 @@ class FocusMonitor:
             if t - self._last_mouse_emit >= 1.0:
                 self._emit("mouse", {"t": t, "pos": cursor})
                 self._last_mouse_emit = t
-        self._cursor, self._moves = cursor, moves
+        self._cursor, self._moves, self._moves_before = cursor, moves, self._moves
 
     def _run(self):
         while not self._stop.is_set():

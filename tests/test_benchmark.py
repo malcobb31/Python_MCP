@@ -185,17 +185,40 @@ class BenchmarkTests(unittest.TestCase):
             with patch.object(bench, "_own_textedit", {7}):  # a new document in a TextEdit that setup started
                 self.assertEqual(bench.personal_documents(), ["letter.txt"])
 
-    def test_only_a_window_as_large_as_a_display_is_full_screen(self):
-        def window(height, layer=0):
-            return {"kCGWindowLayer": layer, "kCGWindowOwnerName": "Code",
-                    "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 1792, "Height": height}}
-
-        display = Mock(origin=Mock(x=0, y=0), size=Mock(width=1792, height=1120))
-        for windows, app in (([window(1120)], "Code"), ([window(1090)], None), ([window(1120, layer=25)], None), ([], None)):
-            with self.subTest(windows=windows), patch.object(bench, "CGGetActiveDisplayList", return_value=(0, [1], 1)), \
-                    patch.object(bench, "CGDisplayBounds", return_value=display), \
-                    patch.object(bench, "CGWindowListCopyWindowInfo", return_value=windows):
+    def test_the_type_of_the_current_desktop_tells_whether_an_app_is_in_full_screen(self):
+        spaces = [{"id64": 1, "type": 0}, {"id64": 2, "type": 4, "pid": 7}, {"id64": 3, "type": 4, "pid": [7, 8]}]
+        for current, app in ((1, None), (2, "app 7"), (3, "app 9")):
+            with self.subTest(current=current), patch.object(bench, "front_process_pid", return_value=9), \
+                    patch.object(bench, "pid_name", side_effect=lambda pid: f"app {pid}"), \
+                    patch.object(bench, "_displays", return_value=[{"Current Space": {"id64": current}, "Spaces": spaces}]):
                 self.assertEqual(bench.full_screen_app(), app)
+
+    def test_a_finished_run_closes_only_the_textedit_that_setup_started(self):
+        for own, quits in (({7}, 1), (set(), 0)):
+            undone = []
+            undo = bench.ExitStack()
+            undo.callback(undone.append, "settings")
+            with self.subTest(own=own), patch.object(bench, "_own_textedit", own), \
+                    patch.object(bench, "running_pid", return_value=7), redirect_stdout(StringIO()) as shown, \
+                    patch.object(bench, "quit_textedit", side_effect=RuntimeError("letter.txt is open")) as quit_textedit:
+                bench.finish_run({"cleanup": undo})
+            self.assertEqual((quit_textedit.call_count, undone), (quits, ["settings"]))
+            self.assertEqual("letter.txt is open" in shown.getvalue(), bool(quits))
+
+    def test_swiping_past_the_desktop_does_not_end_the_wait(self):
+        seen = [False, False, True, False, True, True, True, True]
+        with patch.object(bench, "working_on_desktop", side_effect=seen) as looks, \
+                patch.object(bench, "full_screen_app", return_value="Code"), \
+                patch.object(bench.time, "sleep"), redirect_stdout(StringIO()):
+            bench.wait_for_desktop()
+        self.assertEqual(looks.call_count, len(seen))
+
+    def test_safari_is_never_asked_for_its_word_tab_as_a_separator(self):
+        url = "http://127.0.0.1:1/page.html"
+        with patch.object(bench, "running_pid", return_value=1), \
+                patch.object(bench, "osa", side_effect=["", f"{url}\tShipment\n"]) as osa:
+            bench.open_safari_page("Shipment", url)
+        self.assertNotIn("& tab &", osa.call_args.args[0])
 
     def test_a_save_task_waits_until_the_person_works_in_a_window_on_the_desktop(self):
         # full-screen app, active app, app with the topmost window
@@ -204,9 +227,9 @@ class BenchmarkTests(unittest.TestCase):
                     patch.object(bench, "full_screen_app", return_value=full_screen), \
                     patch.object(bench, "front_process_pid", return_value=active), \
                     patch.object(bench, "top_window_pid", return_value=topmost), \
-                    patch.object(bench.time, "sleep") as sleep, redirect_stdout(StringIO()) as shown:
+                    redirect_stdout(StringIO()) as shown:
                 bench.wait_for_desktop(timeout=0)
-                self.assertEqual(("ACTION NEEDED" in shown.getvalue(), sleep.called), (waits, waits))
+                self.assertEqual("ACTION NEEDED" in shown.getvalue(), waits)
 
     def test_the_report_names_every_file_and_marks_what_is_wrong(self):
         there, gone = self.folder / "new.txt", self.folder / "old.txt"

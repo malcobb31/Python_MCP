@@ -39,6 +39,11 @@ class FocusMonitorTests(unittest.TestCase):
         report, _ = self.watch((VS_CODE, (5, 5), 10, 60.0), (VS_CODE, (9, 9), 10, 60.0), (VS_CODE, (9, 9), 14, 60.0))
         self.assertEqual(report["mouse_by_program"], 0)
 
+    def test_the_hardware_count_may_arrive_one_sample_early(self):
+        report, _ = self.watch((VS_CODE, (5, 5), 10, 60.0), (VS_CODE, (5, 5), 14, 60.0), (VS_CODE, (9, 9), 14, 60.0),
+                               (VS_CODE, (9, 9), 14, 60.0))
+        self.assertEqual(report["mouse_by_program"], 0)
+
     def test_a_cursor_that_moves_without_the_hardware_was_moved_by_a_program(self):
         report, events = self.watch((VS_CODE, (5, 5), 10, 60.0), (VS_CODE, (9, 9), 10, 60.0), (VS_CODE, (9, 9), 10, 60.0))
         self.assertEqual(report["mouse_by_program"], 1)
