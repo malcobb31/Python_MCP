@@ -336,81 +336,53 @@ def task2_reset(root):
             "Do not call press() on an AXRow. "
             "Re-observe Finder, then press Return on the focused Finder list outline "
             "to enter inline rename mode. "
-            "Re-observe and locate the active, focused filename AXTextField. "
-            "Do not use set_text on the ordinary non-editing filename field. "
-            "Use Command+A to select the entire filename, then use type_text "
-            "to enter 'approved-report.txt'. "
-            "Press Return on the focused editing field to commit the rename. "
+            "Re-observe. The inline editor appears as an extra AXTextField marked '(outside window ...)' "
+            "whose value is the current filename. "
+            "Call set_text on that editor with the full new name 'approved-report.txt'. "
+            "Re-observe, then press_key Return on the editor to commit the rename. "
             "Re-observe Finder and verify that the new filename is visible and "
             "the editing session has ended. "
             "Never report success based only on an accepted AXValue write "
-            "or a delivered-unverified action."
+            "or any unverified action; confirm by observing the tree."
         ),
         "folder": str(folder), "expected": expected,
     }
 
+# In bench.py, delete the existing `def task2_verify(ctx, result): ...` and paste this in its place.
+# It uses names bench.py already has: Path and all_bytes.
+#
+# Why: the old version computed `actual == expected` where `expected` is the state AFTER a successful
+# rename, then printed it as "all_payloads_and_decoys_intact". If the rename never happened that line is
+# False even when every file is byte-for-byte untouched. (The fixture hashes from the failed 21:30 run
+# were checked against the bench's own payload strings: all 13 files match, nothing was modified.)
 
 def task2_verify(ctx, result):
     folder = Path(ctx["folder"])
-    original = dict(ctx["expected"])
-    target_payload = original.pop("draft-to-rename.txt")
+    expected = dict(ctx["expected"])          # name -> original bytes, 12 decoys + draft
+    draft_bytes = expected.pop("draft-to-rename.txt")   # `expected` is now the 12 decoys only
 
-    # Finder may create its own view metadata. It is not one of the task payloads.
-    raw_actual = all_bytes(folder)
-    finder_metadata = sorted(
-        path for path in raw_actual if Path(path).name == ".DS_Store"
-    )
-    actual = {
-        path: payload for path, payload in raw_actual.items()
-        if Path(path).name != ".DS_Store"
-    }
+    # Finder may write its own view-state file into a folder it displays. That is not user content,
+    # so it is excluded from the comparison, and listed in the output so the exclusion is visible.
+    metadata_names = {".DS_Store"}
+    all_files = all_bytes(folder)
+    ignored = sorted(k for k in all_files if Path(k).name in metadata_names)
+    actual = {k: v for k, v in all_files.items() if Path(k).name not in metadata_names}
 
-    expected_after = dict(original)
-    expected_after["approved-report.txt"] = target_payload
+    renamed_present = "approved-report.txt" in actual
+    draft_gone = "draft-to-rename.txt" not in actual
+    contents_intact = actual.get("approved-report.txt") == draft_bytes
+    decoys_actual = {k: v for k, v in actual.items() if k.startswith("decoy-")}
+    decoys_intact = decoys_actual == expected
+    stray = sorted(set(actual) - set(expected) - {"approved-report.txt", "draft-to-rename.txt"})
 
-    target_renamed = (
-        "draft-to-rename.txt" not in actual
-        and actual.get("approved-report.txt") == target_payload
-    )
-    target_content_intact = (
-        actual.get("draft-to-rename.txt") == target_payload
-        or actual.get("approved-report.txt") == target_payload
-    )
-    decoy_names = set(original)
-    actual_decoy_names = {
-        path for path in actual if Path(path).name.startswith("decoy-")
-    }
-    decoys_intact = (
-        actual_decoy_names == decoy_names
-        and all(actual.get(name) == payload for name, payload in original.items())
-    )
-
-    missing_paths = sorted(set(expected_after) - set(actual))
-    unexpected_paths = sorted(set(actual) - set(expected_after))
-    exact_file_set = set(actual) == set(expected_after)
-    payloads_intact = target_content_intact and decoys_intact
-    ok = target_renamed and payloads_intact and exact_file_set
-
+    ok = renamed_present and draft_gone and contents_intact and decoys_intact and not stray
+    why = (f"renamed={renamed_present} draft_gone={draft_gone} renamed_contents_unchanged={contents_intact} "
+           f"decoys_unchanged={decoys_intact} stray_files={stray} ignored_metadata={ignored}")
     return {
-        "ok": ok,
-        "why": (
-            f"renamed={target_renamed} "
-            f"target_content_intact={target_content_intact} "
-            f"decoys_intact={decoys_intact} "
-            f"exact_file_set={exact_file_set} "
-            f"missing_paths={missing_paths} "
-            f"unexpected_paths={unexpected_paths} "
-            f"finder_metadata={finder_metadata}"
-        ),
-        "renamed": target_renamed,
-        "target_content_intact": target_content_intact,
-        "decoys_intact": decoys_intact,
-        "exact_file_set": exact_file_set,
-        "missing_paths": missing_paths,
-        "unexpected_paths": unexpected_paths,
-        "finder_metadata": finder_metadata,
+        "ok": ok, "why": why,
+        "renamed": renamed_present, "draft_gone": draft_gone,
+        "renamed_contents_unchanged": contents_intact, "decoys_unchanged": decoys_intact,
     }
-
 
 def task3_reset(root):
     front = current_front_pid()

@@ -9,7 +9,6 @@ import os
 import sys
 import time
 import traceback
-from pathlib import Path
 from typing import Any, Optional
 
 from mcp import ClientSession, StdioServerParameters
@@ -61,7 +60,12 @@ async def run(
     timeout: int = 180,
     during_tool=None,
 ) -> dict[str, Any]:
-    """Run one task through the MCP stdio server and OpenRouter."""
+    """Run one task through the MCP stdio server and OpenRouter.
+
+    A failure during the run (provider 429, MCP session error, ...) no longer discards what already
+    happened: the tool calls, tool results and focus data collected so far are returned together with
+    an "error" string, so the benchmark can tell a provider failure from a pipeline failure.
+    """
     if not os.environ.get("OPENROUTER_API_KEY"):
         raise RuntimeError(
             "OPENROUTER_API_KEY is not set; the model run was not started."
@@ -71,11 +75,9 @@ async def run(
     if timeout < 1:
         raise ValueError("timeout must be at least 1 second")
 
-    project_root = Path(__file__).resolve().parent
     params = StdioServerParameters(
         command=sys.executable,
-        args=[str(project_root / "server.py")],
-        cwd=str(project_root),
+        args=["server.py"],
     )
     t0 = time.monotonic()
     final: Optional[str] = None
@@ -94,6 +96,7 @@ async def run(
     deadline_hit = False
     max_steps_exhausted = False
     models_used: list[str] = []
+    run_error: Optional[str] = None
 
     def log_focus_event(kind: str, payload: Any) -> None:
         message = "  FOCUS EVENT " + str(kind) + ": " + json.dumps(payload, default=str)
@@ -126,7 +129,7 @@ async def run(
         tool_results.append({"tool": name, "text": result_text})
         if "REJECTED:" in result_text or "STALE_SNAPSHOT" in result_text or "STALE_ELEMENT" in result_text:
             stats["rejections"] += 1
-        if "verdict: delivered-unverified" in result_text or "delivered-unverified" in result_text:
+        if "verdict: delivered-unverified" in result_text or "verdict: changed-unverified" in result_text:
             stats["unverified"] += 1
 
         shown = result_text
@@ -173,8 +176,10 @@ async def run(
         except TimeoutError:
             deadline_hit = True
         except Exception as error:
+            # Keep the partial record (calls, tool results, focus data) instead of re-raising it away.
             _print_exception_tree(error)
-            raise
+            run_error = repr(error)
+            steps = len(calls_made)
 
         print(f"\nFINAL: {final!r}", flush=True)
     finally:
@@ -188,6 +193,7 @@ async def run(
             )
 
     elapsed = time.monotonic() - t0
+    steps = max(steps, len(calls_made))  # a timeout/error skips the adapter's count
     focus_attribution = classify(focus_report, phases, addressed_names, focus_t0)
     focus_moves = len(focus_report.get("front_events", []))
 
@@ -199,6 +205,8 @@ async def run(
         f"rejections={stats['rejections']} unverified={stats['unverified']}",
         flush=True,
     )
+    if run_error:
+        print(f"RUN ERROR (partial results kept): {run_error}", flush=True)
     if models_used:
         print(f"MODELS_USED: {', '.join(dict.fromkeys(models_used))}", flush=True)
     print(
@@ -224,6 +232,7 @@ async def run(
         "unverified": stats["unverified"],
         "calls": calls_made,
         "tool_results": tool_results,
+        "error": run_error,
     }
 
 

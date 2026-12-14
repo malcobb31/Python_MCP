@@ -1,0 +1,401 @@
+{
+  "action_ready": true,
+  "target_seen_in_tree": true,
+  "snapshot_header": "[snapshot s3] window \"rename-folder\" (via main; 267 elements, 15 unreadable attribute(s))",
+  "outcome": "Finder issued an action-ready snapshot.",
+  "event_counts": {
+    "server_start": 1,
+    "ax_windows": 3,
+    "window_fallback": 3,
+    "attr_unreadable": 45,
+    "ax_value_reference": 3,
+    "window_identity_evidence": 3,
+    "snapshot_partial": 3,
+    "snapshot": 3,
+    "settle_mismatch": 1,
+    "settle_match": 1
+  },
+  "evidence": {
+    "ax_windows": [
+      {
+        "description": "Read AXWindows",
+        "status": 0,
+        "count": 1,
+        "returned_null": false
+      }
+    ],
+    "window_fallback": [
+      {
+        "description": "Selected a fallback AXWindow",
+        "pid": 570,
+        "source": "main",
+        "requested_title": "rename-folder",
+        "observed_title": "rename-folder",
+        "identity": "CGWindow:6994"
+      }
+    ],
+    "window_identity_evidence": [
+      {
+        "description": "Window identity resolution",
+        "identity": "CGWindow:6994",
+        "root_identifier": "FinderWindow",
+        "pid": 570,
+        "requested_title": "rename-folder",
+        "source_statuses": {
+          "AXWindows": 0,
+          "AXMainWindow": 0,
+          "AXFocusedWindow": 0
+        },
+        "enumerated_count": 1,
+        "candidates": [
+          {
+            "source": "windows",
+            "index": 0,
+            "role": "AXScrollArea",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0
+            },
+            "result": "role_unavailable_or_not_window"
+          },
+          {
+            "source": "main",
+            "index": 1,
+            "role": "AXWindow",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0,
+              "AXTitle": 0
+            },
+            "result": "distinct_window",
+            "title_match": true
+          },
+          {
+            "source": "focused",
+            "index": 2,
+            "role": "AXWindow",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0
+            },
+            "result": "duplicate",
+            "duplicate_of": 1
+          }
+        ],
+        "candidate_count": 3,
+        "source": "main",
+        "selected_index": 1,
+        "selected_statuses": {
+          "AXTitle": 0
+        },
+        "ax_geometry": {
+          "statuses": {
+            "AXPosition": 0,
+            "AXSize": 0
+          },
+          "position": "<AXValue 0x600001204a50> {value = x:436.000000 y:194.000000 type = kAXValueCGPointType}",
+          "size": "<AXValue 0x600001204c60> {value = w:920.000000 h:436.000000 type = kAXValueCGSizeType}",
+          "decoded": [
+            436.0,
+            194.0,
+            920.0,
+            436.0
+          ]
+        },
+        "selected_title": "rename-folder",
+        "quartz": {
+          "excluded": [
+            {
+              "id": 6744,
+              "layer": 1000,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                685.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "nonzero_layer"
+            },
+            {
+              "id": 67,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 66,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 65,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 64,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            }
+          ],
+          "candidates": [
+            {
+              "id": 6994,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                436.0,
+                194.0,
+                920.0,
+                436.0
+              ],
+              "title_match": "missing",
+              "reason": "matching_bounds"
+            }
+          ],
+          "reason_counts": {
+            "nonzero_layer": 2,
+            "invalid_or_small_size": 5,
+            "matching_bounds": 1
+          },
+          "lookup": "nonempty",
+          "pid_window_count": 8,
+          "plausible_count": 1,
+          "possible_count": 1,
+          "outcome": "matched",
+          "selected_id": 6994
+        },
+        "outcome": "cg_verified"
+      },
+      {
+        "description": "Window identity resolution",
+        "identity": "CGWindow:6994",
+        "root_identifier": "FinderWindow",
+        "pid": 570,
+        "requested_title": "rename-folder",
+        "source_statuses": {
+          "AXWindows": 0,
+          "AXMainWindow": 0,
+          "AXFocusedWindow": 0
+        },
+        "enumerated_count": 1,
+        "candidates": [
+          {
+            "source": "windows",
+            "index": 0,
+            "role": "AXScrollArea",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0
+            },
+            "result": "role_unavailable_or_not_window"
+          },
+          {
+            "source": "main",
+            "index": 1,
+            "role": "AXWindow",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0,
+              "AXTitle": 0
+            },
+            "result": "distinct_window",
+            "title_match": true
+          },
+          {
+            "source": "focused",
+            "index": 2,
+            "role": "AXWindow",
+            "bridge_type": "AXUIElementRef",
+            "statuses": {
+              "AXRole": 0
+            },
+            "result": "duplicate",
+            "duplicate_of": 1
+          }
+        ],
+        "candidate_count": 3,
+        "source": "main",
+        "selected_index": 1,
+        "selected_statuses": {
+          "AXTitle": 0
+        },
+        "ax_geometry": {
+          "statuses": {
+            "AXPosition": 0,
+            "AXSize": 0
+          },
+          "position": "<AXValue 0x60000122a970> {value = x:436.000000 y:194.000000 type = kAXValueCGPointType}",
+          "size": "<AXValue 0x60000122aa90> {value = w:920.000000 h:436.000000 type = kAXValueCGSizeType}",
+          "decoded": [
+            436.0,
+            194.0,
+            920.0,
+            436.0
+          ]
+        },
+        "selected_title": "rename-folder",
+        "quartz": {
+          "excluded": [
+            {
+              "id": 6744,
+              "layer": 1000,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                685.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "nonzero_layer"
+            },
+            {
+              "id": 67,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 66,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 65,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            },
+            {
+              "id": 64,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                0.0,
+                0.0,
+                1792.0,
+                30.0
+              ],
+              "title_match": "missing",
+              "reason": "invalid_or_small_size"
+            }
+          ],
+          "candidates": [
+            {
+              "id": 6994,
+              "layer": 0,
+              "alpha": 1.0,
+              "bounds": [
+                436.0,
+                194.0,
+                920.0,
+                436.0
+              ],
+              "title_match": "missing",
+              "reason": "matching_bounds"
+            }
+          ],
+          "reason_counts": {
+            "nonzero_layer": 2,
+            "invalid_or_small_size": 5,
+            "matching_bounds": 1
+          },
+          "lookup": "nonempty",
+          "pid_window_count": 8,
+          "plausible_count": 1,
+          "possible_count": 1,
+          "outcome": "matched",
+          "selected_id": 6994
+        },
+        "outcome": "cg_verified"
+      }
+    ],
+    "settle_mismatch": [
+      {
+        "description": "Consecutive observations differ or lack required evidence",
+        "before": 1,
+        "after": 2,
+        "before_nodes": 266,
+        "after_nodes": 267,
+        "attempt": 1,
+        "reason": "node_count",
+        "spans": [
+          {
+            "kind": "insert",
+            "old_range": [
+              264,
+              264
+            ],
+            "new_range": [
+              264,
+              265
+            ],
+            "old_first": null,
+            "new_first": {
+              "id": "s2:264",
+              "path": "AXWindow/AXButton/AXGroup/AXGroup",
+              "label": null,
+              "value": null
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

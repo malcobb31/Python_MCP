@@ -35,40 +35,37 @@ def _find_pid(name):
 
 def _need_snap():
     if _state["snap"] is None:
-        return None, "No snapshot yet. Call observe(app) first."
+        return None, "No action-ready snapshot. Call observe(app, title) first."
     return _state["snap"], None
 
 
 def _format(r):
-    snap = r.pop("snapshot", None)
-    if snap is not None:
-        _state["snap"] = snap
+    # A rejected or single-read diagnostic snapshot must never authorize a write.
+    snap = r.get("snapshot")
+    is_current = r.get("settled") is True and r["verdict"] != "rejected-stale"
+    _state["snap"] = snap if is_current else None
     lines = [f"verdict: {r['verdict']}"]
     if "message" in r:
         lines.append(r["message"])
         if snap is not None and "[snapshot s" not in r["message"]:
             lines.append(render(snap))
-        for k in ("added", "removed", "changes", "title_change"):
-            if r.get(k):
-                lines.append(f"{k}: {r[k]}")
         if r.get("window_unobservable"):
             lines.append("window_unobservable: the prior window tree is no longer available")
-        if r.get("weak_pairing_by_order"):
-            lines.append("warning: ambiguous repeated elements are paired by walk order in this diff")
     else:
         lines.append(f"delivered: {r['delivered']}  settled: {r['settled']}")
-        if snap is not None:
-            lines.append(f"snapshot is now s{snap.version}; call observe before the next action to get fresh ids")
-        for k in ("added", "removed", "changes", "title_change"):
-            if r.get(k):
-                lines.append(f"{k}: {r[k]}")
-        if r.get("weak_pairing_by_order"):
-            lines.append("warning: ambiguous repeated elements are paired by walk order in this diff")
         if r.get("focus_warning"):
             lines.append("warning: " + r["focus_warning"])
         if r["verdict"] == "delivered-unverified":
-            lines.append("The action was delivered but no expected change was seen. "
-                         "Do NOT assume it worked. Observe and check.")
+            lines.append("The expected result could not be verified. Observe and check.")
+        elif r["verdict"] == "changed-unverified":
+            lines.append("The window changed, but nothing here confirms the intended effect. "
+                         "Read the diff, then observe and check before relying on it.")
+    for k in ("added", "removed", "changes", "title_change"):
+        if r.get(k):
+            lines.append(f"{k}: {r[k]}")
+    if r.get("weak_pairing_by_order"):
+        lines.append("warning: ambiguous repeated elements were omitted from the identity-based diff")
+    lines.append("Call observe(app, title) for fresh element IDs before the next action.")
     return "\n".join(lines)
 
 
@@ -149,8 +146,9 @@ def observe(app: str, title: str | None = None) -> str:
         )
         if not stable:
             return (
-                "The accessibility tree is still changing. "
-                "No action-ready snapshot was issued. Call observe(app, title) again."
+                "Observation could not confirm two matching, sufficiently complete snapshots "
+                "of the same process and window. No action-ready snapshot was issued. "
+                "Check the server's settle diagnostics before retrying observe(app, title)."
             )
     except (NoWindow, ElementGone, AXUnavailable, AXFailure) as error:
         return (

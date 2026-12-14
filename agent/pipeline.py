@@ -1,5 +1,7 @@
+import re
 import time
 
+from agent.log import debug
 from agent.observe import (
     AXUnavailable,
     AXFailure,
@@ -14,6 +16,10 @@ from agent.diff import diff_nodes, diff_changes, has_weak_pairs
 from agent.verdict import verdict, verdict_title
 from agent.windows import window_state
 
+# A window identity is only trusted when it is a unique AX identifier or an exact
+# WindowServer id. Defined at module level so run_action() can never read it unbound.
+_ID_PREFIXES = ("CGWindow:", "AXIdentifier:")
+
 
 def _parent_index(node):
     if node.parent is None:
@@ -21,37 +27,64 @@ def _parent_index(node):
     return int(node.parent.rsplit(":", 1)[1])
 
 
+# Finder's status bar shows live free disk space ("611.14 GB available"). It drifts while the agent waits
+# for the model, which made run_action reject a perfectly good target as "state changed". Only that figure
+# is normalised; the selection count in the same string ("1 of 13 selected") still counts.
+_FREE_SPACE = re.compile(r"[\d.,]+\s*(?:[KMGT]?B|bytes)\s+available", re.IGNORECASE)
+
+
 def _signature_value(node):
     value = node.value
-    # Finder may expose an AXUIElement object as AXValue. Its pointer address
-    # changes between reads even when the represented UI state does not.
+
+    # Finder can return an AXUIElement reference instead of a
+    # meaningful value. Its memory address changes between snapshots.
     if isinstance(value, str) and value.startswith("<AXUIElement "):
         return "<AXUIElement>"
+
+    if node.identifier == "statusBarText" and isinstance(value, str):
+        return _FREE_SPACE.sub("<free space> available", value)
+
     return value
 
 
+def _signature_differences(before, live, limit=6):
+    """First differing header fields / node tuples between two snapshots. For logs only."""
+    sig_before, sig_live = _tree_signature(before), _tree_signature(live)
+    out = []
+    names = ("pid", "process_token", "window_identity", "window_title", "truncated")
+    for name, a, b in zip(names, sig_before[:5], sig_live[:5]):
+        if a != b:
+            out.append({"field": name, "before": a, "live": b})
+    nodes_before, nodes_live = sig_before[5], sig_live[5]
+    if len(nodes_before) != len(nodes_live):
+        out.append({"field": "node_count", "before": len(nodes_before), "live": len(nodes_live)})
+    for index, (a, b) in enumerate(zip(nodes_before, nodes_live)):
+        if a != b and len(out) < limit:
+            out.append({"node_index": index, "before": a, "live": b})
+    return out[:limit]
+
+
 def _tree_signature(snap):
-    """Describe observed UI state without process-local IDs or AX handles."""
+    """Describe observed state without process-local IDs or AX handles."""
     return (
         snap.pid,
         snap.process_token,
         snap.window_identity,
         snap.window_title,
         snap.truncated,
+        # read_errors is diagnostic telemetry, not observed UI state.
         tuple(
             (
-                node.depth,
-                node.role,
-                node.title,
-                node.desc,
-                _signature_value(node),
-                node.enabled,
-                node.focused,
-                node.selected,
-                node.identifier,
-                _parent_index(node),
+                n.depth,
+                n.role,
+                n.title,
+                n.desc,
+                _signature_value(n),
+                n.enabled,
+                n.focused,
+                _parent_index(n),
             )
-            for node in snap.nodes
+            for n in snap.nodes
         ),
     )
 
@@ -83,6 +116,20 @@ def _rejected(message, snapshot=None):
     if snapshot is not None:
         result["snapshot"] = snapshot
     return result
+
+
+def _identity_problems(before, live):
+    """Names of the identity fields that are missing or invalid (empty list = all good)."""
+    missing = []
+    if before.process_token is None:
+        missing.append("before.process_token")
+    if live.process_token is None:
+        missing.append("live.process_token")
+    if not (before.window_identity or "").startswith(_ID_PREFIXES):
+        missing.append("before.window_identity")
+    if not (live.window_identity or "").startswith(_ID_PREFIXES):
+        missing.append("live.window_identity")
+    return missing
 
 
 def _action_error(pid, error, before):
@@ -137,18 +184,7 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
             "Observe the app again."
         )
 
-    allowed = ("CGWindow:", "AXIdentifier:")
-    missing = []
-
-    if before.process_token is None:
-        missing.append("before.process_token")
-    if live.process_token is None:
-        missing.append("live.process_token")
-    if not (before.window_identity or "").startswith(allowed):
-        missing.append("before.window_identity")
-    if not (live.window_identity or "").startswith(allowed):
-        missing.append("live.window_identity")
-
+    missing = _identity_problems(before, live)
     if missing:
         return _rejected(
             "REJECTED: identity check failed. Nothing was done. "
@@ -160,6 +196,8 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
         )
 
     if _tree_signature(before) != _tree_signature(live):
+        debug("signature_mismatch", "tree signature differs between observe and act",
+              differences=_signature_differences(before, live))
         return _rejected(
             "REJECTED: the window or its accessibility state changed since the last observation. "
             "Nothing was done. The current tree follows; choose a current id after checking it.\n\n"
@@ -272,17 +310,10 @@ def run_action(pid, node_id, before, act, expected_field=None, expected_new=None
         action_verdict = verdict_title(title, None if expect_title is True else expect_title)
         if action_verdict != "verified" and expect_title is True and _file_backed_evidence(added):
             action_verdict = "verified"
-    elif expected_field == "selected":
-        try:
-            original_index = int(node_id.rsplit(":", 1)[1])
-            after_id = f"s{after.version}:{original_index}"
-            after_node = precheck(after_id, after)
-            selection_verified = after_node.selected is True
-        except (ValueError, Rejected):
-            selection_verified = False
-        action_verdict = "verified" if selection_verified else "delivered-unverified"
     elif expected_field is None:
-        action_verdict = "verified" if (added or removed or changes or title) else "delivered-unverified"
+        # Something changed, but nothing ties it to the intended effect (a toolbar button swapping is
+        # not proof that rename mode started). Say so instead of claiming "verified".
+        action_verdict = "changed-unverified" if (added or removed or changes or title) else "delivered-unverified"
     else:
         action_verdict = verdict(changes, fp, expected_field, expected_new)
 

@@ -9,6 +9,8 @@ from ApplicationServices import (
 
 from agent.observe import (
     read_attr,
+    same_ax_element,
+    fingerprint,
     strength,
     ElementGone,
     AXFailure,
@@ -42,6 +44,12 @@ def _valid_identity_text(value):
     return True
 
 
+def _witness_field_readable(snap, role, attribute):
+    # An unreadable peer could have the same witness text.
+    return not any(index >= 0 and snap.nodes[index].role == role and attribute in attrs
+                   for index, attrs in snap.unreadable_fields.items())
+
+
 def _unique_text_field_value(snap, node):
     """Allow a weak AXTextField only when its current value is unique."""
     if node.role != "AXTextField":
@@ -53,7 +61,7 @@ def _unique_text_field_value(snap, node):
         n for n in snap.nodes
         if n.role == "AXTextField" and n.value == value
     ]
-    return len(matches) == 1
+    return len(matches) == 1 and _witness_field_readable(snap, node.role, kAXValueAttribute)
 
 
 def _is_snapshot_descendant(candidate, ancestor, by_id):
@@ -99,34 +107,35 @@ def _unique_descendant_text_identity(snap, node):
             if not _valid_identity_text(value):
                 continue
             value = value.strip()
-            if occurrences.get(value) == {candidate.id}:
+            if (occurrences.get(value) == {candidate.id}
+                    and _witness_field_readable(snap, candidate.role, attr_constant)):
                 return candidate, attr_name, attr_constant, value
     return None
 
 
-def _same_ax_element(left, right):
-    try:
-        if left == right:
-            return True
-    except Exception:
-        pass
-    return str(left) == str(right)
+def row_identity(snap, node):
+    """Evidence that must still identify the selected row in the post-action tree."""
+    path = tuple(fingerprint(snap, node.id))
+    _, start = parse_id(node.id)
+    texts = []
+    for child in snap.nodes[start + 1:]:
+        if child.depth <= node.depth:
+            break
+        if child.role in TEXT_ROLES:
+            texts.append((child.depth - node.depth, child.role, child.identifier,
+                          child.title, child.desc, child.value))
+    return path, tuple(texts)
 
 
 def _is_live_descendant(child_handle, ancestor_handle):
     """Verify via live AXParent links that child is still below ancestor."""
     current = child_handle
-    visited = set()
     for _ in range(MAX_PARENT_HOPS):
         parent = read_attr(current, kAXParentAttribute)
         if parent is None:
             return False
-        if _same_ax_element(parent, ancestor_handle):
+        if same_ax_element(parent, ancestor_handle):
             return True
-        parent_key = str(parent)
-        if parent_key in visited:
-            return False
-        visited.add(parent_key)
         current = parent
     return False
 
