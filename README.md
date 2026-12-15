@@ -7,6 +7,9 @@ Anything that deletes, or that it cannot recognise as harmless, needs your appro
 
 ## Setup
 
+A step-by-step guide for a Mac that has nothing installed yet is in [INSTRUCTIONS.md](INSTRUCTIONS.md).
+
+
 Requirements: macOS in English, Python 3.13 and an [OpenRouter API key](https://openrouter.ai/keys).
 
 ```sh
