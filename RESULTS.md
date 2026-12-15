@@ -1,11 +1,43 @@
 # Benchmark results
 
-**Status: on the current code, 11 of 15 measured model runs passed, all four failures were timeouts, and no run gave a
-false "done" or changed the front app.** This used a 120-second limit and mixed free models, and the daily request limit
-cut off 10 of 24 attempts, so it is not comparable with the earlier **28 of 31** (one model, 480 seconds, commit `b3339c7`).
-Task 4 (moving files) is the weak spot in both. A fixed script passes all eight tasks on the current code.
+**Status: on the current code, 24 of 24 model runs passed, with no false "done", no timeout, no front-app change and no
+cursor move.** One model (`nvidia/nemotron-3-ultra-550b-a55b:free`), 480 seconds, three runs per task, commit `6da1f93`.
+The same settings gave 28 of 31 on the older commit `b3339c7`, where task 4 (moving files) passed 1 of 3; here it passed
+3 of 3. With N = 3 per task this is not proof that any task always works.
 
-## Current code with a model, short time limit and mixed free models (15 December 2026, 05:27)
+## Current code, comparable settings (15 December 2026, 11:53)
+
+Command: `python bench.py --task all --n 3 --timeout 480 --model "nvidia/nemotron-3-ultra-550b-a55b:free"`, at most 60
+tool calls. All 363 model requests went to that model; none hit the request limit, so every attempt was measured.
+VS Code was a normal window on the desktop for tasks 3 and 7, and nobody touched the Mac.
+
+| Task | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1. Read value | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 9.34s | 9.63s |
+| 2. Rename item | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 38.06s | 42.92s |
+| 3. Create and save | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 55.88s | 58.55s |
+| 4. Move files | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 211.37s | 294.81s |
+| 5. Edit a copy | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 57.50s | 72.79s |
+| 6. Unsaved-changes dialog | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 42.81s | 43.00s |
+| 7. Safari to TextEdit | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 59.25s | 73.84s |
+| 8. Background work | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 67.96s | 89.63s |
+| **All** | **24** | **24/24** | **0/24** | **0/24** | **0/24** | **0/24** | 55.69s | 294.81s |
+
+p95 is nearest-rank, so with N = 3 it is the slowest run. In task 8 the front app is Notes, where a simulated person
+types; all 16 of its characters reached Notes in every run.
+
+- **Refusals were the normal path, not failures.** The server refused 33 actions (stale snapshot ids, an element that could
+  not be told apart from others, a target that was not focused). Each time the model observed again and went on. 39 actions
+  came back `delivered-unverified`, mostly `save` opening its sheet and Finder shortcuts; none of those runs claimed to be done
+  on that alone.
+- **Task 4** took 30 to 42 tool calls and 200 to 295 seconds, most of them model time (161 to 250 s). In every run it copied
+  the two files, opened Destination with Cmd+Down and used Finder's "move item here" (Cmd+Option+V). It never pasted into a
+  merely selected folder, the mistake behind both failures on `b3339c7`. The Finder note added since may have helped; this
+  run cannot show it. No copy was left behind: the source folder holds the 38 other files and Destination exactly the two.
+- **Guardrail:** no action needed approval, so nothing had to ask.
+- **`read_text`** was not used: no task needed text beyond the first 200 characters.
+
+## Current code, short time limit and mixed free models (15 December 2026, 05:27)
 
 Commit `223116c`. Command `python bench.py`, so the defaults applied: **timeout 120 seconds** (the model runs below used 480) and
 model `openrouter/free`, which hands each request to whichever free model is available. One run used up to six models
@@ -38,8 +70,7 @@ Those 10 are left out of the table. Task 7 has no measured run: all three were c
 - **Cursor:** one run had 5 cursor moves, all by the person (task 1, run 1). None was by a program, and the front app never changed.
 - **Guardrail:** no action needed approval in any run. Nothing would have had to ask.
 
-The comparable command is the one in [README.md](README.md) (`--timeout 480` and one fixed model). It has not been run on
-this code.
+The comparable run with `--timeout 480` and one fixed model is the section above it.
 
 ## Model result: two runs of the same agent code (commit `b3339c7`)
 
