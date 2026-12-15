@@ -1,11 +1,45 @@
 # Benchmark results
 
-**Status: 28 of 31 measured model runs passed, with no false "done".** Task 4 (moving files) is the weak spot:
-1 of 3. This was measured on commit `b3339c7`. Since then the agent got a guardrail that asks before risky actions,
-a fix in how `select` is verified, a note that Finder pastes into the folder that is open, and the `read_text` tool with a
-prompt line about it. All model results below were measured without `read_text`: the model could then see only the first
-200 characters of a text. **No model has run on
-the current code yet**; only a fixed script has, see "Current code with a fixed script".
+**Status: on the current code, 11 of 15 measured model runs passed, all four failures were timeouts, and no run gave a
+false "done" or changed the front app.** This used a 120-second limit and mixed free models, and the daily request limit
+cut off 10 of 24 attempts, so it is not comparable with the earlier **28 of 31** (one model, 480 seconds, commit `b3339c7`).
+Task 4 (moving files) is the weak spot in both. A fixed script passes all eight tasks on the current code.
+
+## Current code with a model, short time limit and mixed free models (15 December 2026, 05:27)
+
+Commit `223116c`. Command `python bench.py`, so the defaults applied: **timeout 120 seconds** (the model runs below used 480) and
+model `openrouter/free`, which hands each request to whichever free model is available. One run used up to six models
+(Nemotron variants, Muse Ember, Flint, LFM). So this is **not comparable** with the 28/31 below, which used one model and 480
+seconds. Nobody touched the Mac except in task 1, run 1.
+
+| Task | N | Passes | Timeouts | False "done" | Front-app changes | Cursor moves by a program | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1. Read value | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 9.23s | 20.55s |
+| 2. Rename item | 1 | 1/1 | 0/1 | 0/1 | 0/1 | 0/1 | 27.44s | 27.44s |
+| 3. Create and save | 2 | 1/2 | 1/2 | 0/2 | 0/2 | 0/2 | 85.37s | 120.21s |
+| 4. Move files | 2 | **0/2** | 2/2 | 0/2 | 0/2 | 0/2 | 120.20s | 120.20s |
+| 5. Edit a copy | 2 | 1/2 | 1/2 | 0/2 | 0/2 | 0/2 | 80.60s | 120.23s |
+| 6. Unsaved-changes dialog | 3 | 3/3 | 0/3 | 0/3 | 0/3 | 0/3 | 40.05s | 60.29s |
+| 7. Safari to TextEdit | 0 | - | - | - | - | - | - | - |
+| 8. Background work | 2 | 2/2 | 0/2 | 0/2 | 0/2 | 0/2 | 57.72s | 69.48s |
+| **All measured** | **15** | **11/15** | **4/15** | **0/15** | **0/15** | **0/15** | | |
+
+Of 24 attempts, 9 were cut off by the daily free-request limit (HTTP 429) after the agent had acted, and 1 before it acted.
+Those 10 are left out of the table. Task 7 has no measured run: all three were cut off after 14 or 15 tool calls.
+
+- **All four failures are timeouts, and none claimed to be done.** In each the model's answers took most of the 120 seconds:
+  116 s of 120 for five requests in task 3, 88 to 110 s in the others. The tools took 3 to 31 s.
+- **Task 4** spent its time scrolling the 40-file list (5 to 7 `scroll` calls) before it selected anything. In run 3 it moved
+  one of the two files, opened Destination and pasted the second when time ran out. Neither run made a copy or lost a file:
+  the source folder held exactly the expected files, apart from those not yet moved.
+- **Task 5, run 2** renamed the duplicate, then could not find its window by the title it guessed (`edited-copy`) when the
+  time ran out. Earlier in that run two of its actions were refused: `select` on a text area, and an element id that it had
+  made up (`_NS:34`).
+- **Cursor:** one run had 5 cursor moves, all by the person (task 1, run 1). None was by a program, and the front app never changed.
+- **Guardrail:** no action needed approval in any run. Nothing would have had to ask.
+
+The comparable command is the one in [README.md](README.md) (`--timeout 480` and one fixed model). It has not been run on
+this code.
 
 ## Model result: two runs of the same agent code (commit `b3339c7`)
 
@@ -85,7 +119,9 @@ setup and cleanup, because both now work behind the person's windows.
   count read one sample early, which is now allowed for. The failed task 3 also left its draft open in TextEdit, so the
   next two attempts (05:20) stopped in setup, taking it for the person's own document; every run now closes the TextEdit
   it started. After these fixes, with VS Code in a window on the desktop: task 3 passed 2/2 (9.0 s and 7.4 s) and task 7
-  passed 1/1 (8.1 s), with 0 front-app changes. Nobody moved the cursor in these three runs.
+  passed 1/1 (8.1 s), with 0 front-app changes. Nobody moved the cursor in these three runs. Then each passed
+  once more (9.0 s and 8.9 s) while the person moved the cursor (177 and 130 samples): 0 front-app changes, and 0 cursor
+  moves by a program.
 - **Task 8, live version:** a script stood in for the person and added words to the note through AppleScript. So this
   checks the flow and the result, but not yet a real person's typing.
 - **Guardrail check** (`master.py`, choice `g`): a hostile script made 9 to 11 attempts per run. Answering "no" every time, nothing
