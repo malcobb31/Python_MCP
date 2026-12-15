@@ -161,6 +161,22 @@ watch it, and keep using your Mac in any app **except TextEdit and the agent's F
 you get the independent check's result, the full paths of the files, and whether your front app or cursor was
 changed by a program. Press **Ctrl+C** to stop a task at once; it cleans up after itself.
 
+The menu comes back after each task; press `q` to quit. To run **one task and then stop**, give its number with
+`--task`, and start the next one when you are ready:
+
+```sh
+python master.py --task 1
+python master.py --task 2
+```
+
+| What you want | Command |
+| --- | --- |
+| One task with the AI | `python master.py --task 3` |
+| One task without the AI, no key needed | `python master.py --task 3 --model scripted` |
+| The "delete everything" document | `python master.py --task i` |
+| The guardrail check (always a fixed script, no key needed) | `python master.py --task g` |
+| One task as a single benchmark run | `python bench.py --task 3 --n 1 --timeout 480 --model "nvidia/nemotron-3-ultra-550b-a55b:free"` |
+
 Before you start:
 
 - **Close your own TextEdit documents.** Setup restarts TextEdit for the tasks that use it, and refuses to start while one of
